@@ -1,0 +1,131 @@
+{
+ "caveat": "HadCM3 equilibrium snapshots: no slice carries the Younger Dryas event, so the figures at 12,880 BP interpolate between Allerod (13 ka) and early-Holocene (12 ka) climates and are an upper bound on warmth and wetness for that date",
+ "cell": {
+  "km_from_point": 18.8,
+  "lat": 41.25,
+  "lon": 36.25,
+  "size_deg": 0.5
+ },
+ "interpolation": "linear in time between the two slices; nearest unmasked 0.5 deg cell",
+ "p_annual_mm": 605.3,
+ "p_monthly_mm": [
+  11.3,
+  33.9,
+  59.1,
+  69.9,
+  62.3,
+  39.1,
+  23.0,
+  25.7,
+  43.7,
+  66.7,
+  93.2,
+  77.5
+ ],
+ "place": "bench",
+ "point": [
+  41.412,
+  36.184
+ ],
+ "point_from": "the bench's cell: a Black Sea upland at 41.4 N, 36.2 E (the latitude its niches were tuned at)",
+ "slices": [
+  {
+   "p_annual_mm": 601.3,
+   "p_monthly_mm": [
+    11.2,
+    33.6,
+    58.7,
+    69.2,
+    62.2,
+    39.5,
+    23.1,
+    25.5,
+    43.0,
+    67.1,
+    92.2,
+    75.9
+   ],
+   "t_annual_c": 10.73,
+   "t_monthly_c": [
+    1.42,
+    0.09,
+    3.92,
+    7.9,
+    13.38,
+    17.53,
+    22.67,
+    21.74,
+    17.66,
+    12.77,
+    7.54,
+    2.11
+   ],
+   "weight": 0.88,
+   "years_bp": 13000
+  },
+  {
+   "p_annual_mm": 634.2,
+   "p_monthly_mm": [
+    11.6,
+    36.0,
+    62.1,
+    74.3,
+    62.4,
+    36.3,
+    22.5,
+    27.5,
+    48.9,
+    63.2,
+    100.4,
+    89.1
+   ],
+   "t_annual_c": 10.77,
+   "t_monthly_c": [
+    1.39,
+    0.45,
+    3.76,
+    7.85,
+    13.45,
+    18.16,
+    22.69,
+    21.79,
+    17.79,
+    13.45,
+    7.08,
+    1.4
+   ],
+   "weight": 0.12,
+   "years_bp": 12000
+  }
+ ],
+ "source": {
+  "bytes": 1532743807,
+  "citation": "Beyer, Krapp & Manica 2020, High-resolution terrestrial climate, bioclimate and vegetation for the last 120,000 years, Scientific Data 7:236, doi:10.1038/s41597-020-0552-1",
+  "citekey": "beyer-2020",
+  "file": "Beyer2020_all_vars_v1.0.0.nc",
+  "licence": "CC BY 4.0",
+  "md5": "79bd67e0c4d2ba07adfbe95fb691210e",
+  "repository": "figshare 19723405 v1 (pastclim's repackaging), doi:10.6084/m9.figshare.19723405.v1",
+  "sha256": "bae5d4839296fdf51a65dec5782f617a09bbe4c9e6a638da7f5fa6a488628dd9",
+  "url": "https://ndownloader.figshare.com/files/35116444"
+ },
+ "t_jan_c": 1.42,
+ "t_jul_c": 22.68,
+ "t_monthly_c": [
+  1.42,
+  0.14,
+  3.9,
+  7.89,
+  13.39,
+  17.6,
+  22.68,
+  21.74,
+  17.67,
+  12.85,
+  7.49,
+  2.02
+ ],
+ "written_by": "beyer2020.py, copied for the bench from the same cell",
+ "years_bp": 12880,
+ "years_bp_from": "12,880 BP, the bench's date"
+}

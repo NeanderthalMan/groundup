@@ -1,0 +1,6 @@
+{
+ "url": "https://www.ngdc.noaa.gov/thredds/dodsC/global/ETOPO2022/15s/15s_surface_elev_netcdf/ETOPO_2022_v1_15s_N30W090_surface.nc.ascii?z%5B1630:1:1693%5D%5B1258:1:1333%5D",
+ "sha256": "bf5909b897318d0476f385f6ffb8063a16f28939fd4d72931baa7d4172ab6f71",
+ "bytes": 44750,
+ "fetched": "2026-12-24T13:38:14Z"
+}

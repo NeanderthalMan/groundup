@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "groundup"
+version = "0.1.0"
+description = "Deterministic, layered site generation: terrain, erosion, ecosystem, a procedural plant library and Blender scene assembly."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "NeanderthalMan" }]
+dependencies = []
+
+[project.optional-dependencies]
+# numpy runs the erosion and ecosystem layers; the scene kit's spec side needs nothing.
+numpy = ["numpy>=1.26"]
+images = ["pillow>=10"]
+# fastscapelib is GPL-3.0: kept optional, installed by the user who wants it.
+fastscape = ["fastscapelib==0.3.0"]
+landlab = ["landlab==2.12.0"]
+climate = ["netCDF4"]
+test = ["numpy>=1.26", "pillow>=10"]
+
+[project.urls]
+Repository = "https://github.com/NeanderthalMan/groundup"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["groundup"]
+
+[tool.setuptools.package-data]
+groundup = [
+    "species/*.py",
+    "presets/*.py",
+    "presets/README.md",
+    "render_kit/*",
+    "data/*.html",
+    "data/climate_fixtures/*.json",
+    "data/dem_fixtures/*",
+    "data/fixtures/*.json",
+    "data/proclib_refs/*.json",
+]
