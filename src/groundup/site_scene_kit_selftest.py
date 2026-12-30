@@ -574,8 +574,70 @@ def look_plugin_checks():
             os.environ["GROUNDUP_SITE_LOOK"] = old
 
 
+def scene_fault_checks():
+    """dv-tt0xh.3.18: walls through buildings, towers no wider than their wall, roads short of bridges."""
+    ring = K.footprint_ring(0.0, 0.0, 60.0, 8.0)          # a long hall, corners 30 m either side
+    check(K.wall_cuts(ring, [((0.0, -50.0), (0.0, 50.0))], 5.5),
+          "wall_cuts catches a wall crossing a footprint between its corners")
+    check(not K.wall_cuts(ring, [((0.0, 50.0), (0.0, 80.0))], 5.5), "wall_cuts passes a wall well clear")
+    check(K.wall_cuts(ring, [((-40.0, 7.0), (40.0, 7.0))], 5.5), "wall_cuts catches a wall grazing an edge")
+
+    def wall(name, y, half, typ="defence"):
+        rows = [[x, y - half, x, y + half, 4.0, 0.0] for x in range(-100, 101, 10)]
+        return {"rows": rows, "material": "stone", "props": {"name": name, "type": typ}}
+
+    def hall(name, e, n, w=60.0, d=8.0):
+        return {"at": [e, n], "shape": "house", "dims": [w, d, 5.0], "rot_deg": 0.0, "base": 0.0,
+                "props": {"name": name}}
+    spec = {"walls": [wall("The wall", 0.0, 3.5)], "points": [hall("Long hall", 0.0, 0.0)], "lines": []}
+    check(len(K.wall_building_problems(spec)) == 1, "a wall through a long hall is one problem")
+    spec["points"] = [hall("Hall", 0.0, 30.0)]
+    check(K.wall_building_problems(spec) == [], "a hall 26 m clear of the wall passes")
+    spec["points"] = [hall("Hall", 0.0, 9.0)]
+    check(K.wall_building_problems(spec) != [] and K.wall_building_problems(spec, clear_m=0.5) == [],
+          "a hall 1.5 m off the wall's face fails the default clearance and passes a smaller override")
+    check(K.wall_building_problems(spec, clear_by_wall={"The wall": 0.5}) == [],
+          "a per-wall clearance overrides the default")
+    check(K.wall_building_problems(spec, exempt=("Hall",)) == [], "an exempt footprint may touch the wall")
+    spec["walls"] = [wall("A corral", 0.0, 0.3, typ="enclosure")]
+    spec["points"] = [hall("Shelter", 0.0, 0.0)]
+    check(K.wall_building_problems(spec) == [], "only defence walls are tested, not a corral's")
+    gate = wall("The wall", 0.0, 3.5)
+    gate["rows"] = [r for r in gate["rows"] if not -30 <= r[0] <= 30]
+    spec["walls"], spec["points"] = [gate], [hall("Gatehouse", 0.0, 0.0, 20.0, 8.0)]
+    check(K.wall_building_problems(spec) == [], "a gap in a wall's rows is a gate, not wall")
+
+    def tower(r):
+        return {"at": [0.0, 0.0], "shape": "cyl", "dims": [r, 7.5], "rot_deg": 0.0, "base": 0.0,
+                "props": {"name": "Rampart tower 1", "type": "defence"}}
+    spec = {"walls": [wall("The ramparts", 0.0, 3.5)], "points": [tower(4.2)], "lines": []}
+    check(len(K.wall_tower_problems(spec)) == 1, "a 4.2 m tower on a 7 m wall is 0.7 m proud: a problem")
+    spec["points"] = [tower(6.5)]
+    check(K.wall_tower_problems(spec) == [], "a 6.5 m tower on a 7 m wall stands proud")
+    check(K.wall_building_problems(spec) == [], "a tower is not a footprint the wall may not touch")
+
+    def bridge(hump, ring_):
+        return {"at": [0.0, 0.0], "shape": "bridge", "dims": [20.0, 6.0, 5.0], "rot_deg": 0.0, "base": 1.0,
+                "params": {"hump": hump, "ring": ring_, "rise": 0.8}, "props": {"name": "Bridge \u2014 The road"}}
+
+    def road(z, reach):
+        rows = [[x, -2.0, x, 2.0, z] for x in (-10.0, 10.0) if abs(x) <= reach]
+        return {"rows": rows, "props": {"name": "The road"}}
+    end_z = 1.0 + 5.0 * (1 - 0.3)
+    spec = {"walls": [], "points": [bridge(0.3, True)], "lines": [road(end_z, 10.0)]}
+    check(K.bridge_problems(spec) == [], "a road meeting both ends at the deck's height passes")
+    spec["lines"] = [road(end_z, 0.0)]
+    check(sum("does not reach" in b for b in K.bridge_problems(spec)) == 2, "a road short of a bridge at both ends fails")
+    spec["lines"] = [road(end_z + 0.6, 10.0)]
+    check(any("off the deck" in b for b in K.bridge_problems(spec)), "a road 0.6 m off the deck fails")
+    spec["lines"], spec["points"] = [road(end_z, 10.0)], [bridge(0.0, False)]
+    check(any("arch does not read" in b for b in K.bridge_problems(spec)), "a flat bridge with no arch ring fails")
+    check(K.scene_fault_problems({"walls": [], "points": [], "lines": []}) == [], "an empty spec passes")
+
+
 def main():
     look_plugin_checks()
+    scene_fault_checks()
     A = K.archetypes()
     new = {"pitched", "hipped", "parapet", "courtyard", "stepped", "roundhouse", "leanto",
            "awning", "dock"}

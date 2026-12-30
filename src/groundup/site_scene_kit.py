@@ -1918,6 +1918,225 @@ def check_eye_cameras(cameras, minimum=2, serves_re=None):
     return bad
 
 
+
+# ── walls through buildings, roads short of bridges (dv-tt0xh.3.18) ─────────────────────
+#
+# Pontus Forge took two review rounds on one fault: the wall went "straight thru" buildings,
+# and the first fix tested building corners only, so a long building a wall crossed between
+# two corners passed. These checks read a spec, name no place, and work in the spec's own
+# plan metres (a rotation between frames changes no distance, so a site's EN spec and UV plan
+# agree). Each site's check_spec calls them; a site that must differ passes its own
+# clearance, never a second copy of the maths.
+
+BUILDING_SHAPES = ("house", "hipped", "pitched", "stepped", "courtyard", "awning", "turfhouse",
+                   "roundhouse", "leanto", "stack", "box", "kiln")
+WALL_CLEAR_M = 2.0           # beyond the wall's half-thickness; a site may override. GENERATED.
+WALL_GAP_M = 60.0            # two wall rows farther apart than this are a gate, not wall
+WALL_TYPES = ("defence", "ring wall")   # props.type of a wall that keeps people out or in a place
+BRIDGE_ROAD_SEP = "Bridge — "      # a bridge point is named "Bridge — <the road it carries>"
+
+
+def footprint_ring(e, n, w, d, ax=1.0, ay=0.0):
+    """A w x d footprint's four corners from its centre (e, n) and heading (ax, ay)."""
+    L = math.hypot(ax, ay) or 1.0
+    tx, ty = ax / L, ay / L
+    px, py = -ty, tx
+    return [(e + tx * a * w / 2 + px * b * d / 2, n + ty * a * w / 2 + py * b * d / 2)
+            for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+
+def _seg_dist(p, a, b):
+    du, dv = b[0] - a[0], b[1] - a[1]
+    L2 = du * du + dv * dv or 1.0
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * du + (p[1] - a[1]) * dv) / L2))
+    return math.hypot(p[0] - a[0] - t * du, p[1] - a[1] - t * dv)
+
+
+def _segs_cross(p, q, a, b):
+    def o(x, y, z):
+        return (y[0] - x[0]) * (z[1] - x[1]) - (y[1] - x[1]) * (z[0] - x[0])
+    return o(p, q, a) * o(p, q, b) < 0 and o(a, b, p) * o(a, b, q) < 0
+
+
+def wall_cuts(ring, segs, clear):
+    """True when a footprint (plan corners) comes within ``clear`` of a wall's centre line
+    anywhere: an edge crossing it, a wall vertex inside it, or any edge passing nearer than
+    ``clear``. Every edge is tested, not the corners alone, so a long building that a wall
+    crosses between two corners is caught (dv-k4n.400)."""
+    cu = sum(p[0] for p in ring) / len(ring)
+    cv = sum(p[1] for p in ring) / len(ring)
+    reach = max(math.hypot(p[0] - cu, p[1] - cv) for p in ring) + clear + 10.0
+    for a, b in segs:
+        if _seg_dist((cu, cv), a, b) > reach:
+            continue
+        if inside(a, ring):
+            return True
+        for i in range(len(ring)):
+            p, q = ring[i - 1], ring[i]
+            if _segs_cross(p, q, a, b) or min(_seg_dist(p, a, b), _seg_dist(q, a, b),
+                                              _seg_dist(a, p, q), _seg_dist(b, p, q)) < clear:
+                return True
+    return False
+
+
+def wall_centrelines(spec, select=None, gap_m=WALL_GAP_M):
+    """[(name, half_thickness_m, [(a, b), ...])] for each wall of a spec. A wall is an item of
+    ``walls`` whose ``props.type`` is in WALL_TYPES (or whichever ``select(item)`` keeps); its
+    rows are cross-sections [e0, n0, e1, n1, ztop, zbase], so the centre line is each row's
+    midpoint and the half-thickness half the row's width. A step longer than ``gap_m`` is a gate."""
+    out = []
+    for w in spec.get("walls", []):
+        pr = w.get("props", {})
+        keep = select(w) if select else pr.get("type") in WALL_TYPES
+        if not keep or "coping" in pr.get("name", ""):
+            continue
+        rows = [r for r in w["rows"] if len(r) >= 4]
+        if len(rows) < 2:
+            continue
+        mids = [((r[0] + r[2]) / 2, (r[1] + r[3]) / 2) for r in rows]
+        half = sorted(math.hypot(r[2] - r[0], r[3] - r[1]) / 2 for r in rows)[len(rows) // 2]
+        segs = [(a, b) for a, b in zip(mids, mids[1:]) if math.hypot(b[0] - a[0], b[1] - a[1]) <= gap_m]
+        out.append((pr.get("name", "a wall"), half, segs))
+    return out
+
+
+def building_rings(spec, out_dir=None, shapes=BUILDING_SHAPES, skip=()):
+    """[(name, plan corners)] of every footprint a wall must not cross: the spec's points whose
+    shape is a building (``cyl`` bases too), the fill's blocks and the economy's buildings, the
+    last two read from the files the spec names under ``out_dir``. ``skip`` is name prefixes
+    (a tower that belongs to the wall, a bridge)."""
+    rings = []
+    for pt in spec.get("points", []):
+        nm = pt["props"].get("name", "")
+        if nm.startswith(tuple(skip)):
+            continue
+        sh = pt.get("shape")
+        if sh in shapes:
+            a = math.radians(pt.get("rot_deg", 0.0))
+            grow = pt.get("params", {}).get("bank", 0.0) * 2 if sh == "turfhouse" else 0.0
+            rings.append((nm, footprint_ring(pt["at"][0], pt["at"][1], pt["dims"][0] + grow,
+                                             pt["dims"][1] + grow, math.cos(a), math.sin(a))))
+        elif sh == "cyl" and pt["props"].get("type") not in WALL_TYPES + ("refuge",) and "tower" not in nm.lower():
+            r = pt["dims"][0]
+            rings.append((nm, footprint_ring(pt["at"][0], pt["at"][1], 2 * r, 2 * r)))
+    fill = spec.get("fill") or {}
+    if out_dir and fill.get("rows") and os.path.exists(os.path.join(out_dir, fill["rows"])):
+        rows = array.array("f")
+        with open(os.path.join(out_dir, fill["rows"]), "rb") as fh:
+            rows.frombytes(fh.read())
+        with open(os.path.join(out_dir, fill["classes_file"]), "rb") as fh:
+            cls = fh.read()
+        names = [c["name"] for c in fill["classes"]]
+        bank = {c["name"]: 2 * c.get("params", {}).get("bank", 0.0) for c in fill["classes"]
+                if c.get("shape") == "turfhouse"}
+        for i in range(len(cls)):
+            e, n, _z, _h, w, d, ax, ay = rows[8 * i:8 * i + 8]
+            g = bank.get(names[cls[i]], 0.0)
+            rings.append(("%s #%d" % (names[cls[i]], i), footprint_ring(e, n, w + g, d + g, ax, ay)))
+    ec = spec.get("economy")
+    if out_dir and ec and os.path.exists(os.path.join(out_dir, ec["instances"]["rows"])):
+        er = array.array("f")
+        with open(os.path.join(out_dir, ec["instances"]["rows"]), "rb") as fh:
+            er.frombytes(fh.read())
+        with open(os.path.join(out_dir, ec["instances"]["kinds_file"]), "rb") as fh:
+            ek = fh.read()
+        kinds = ec["instances"]["kinds"]
+        for i in range(len(ek)):
+            kd = kinds[ek[i]]
+            if kd["shape"] in shapes:
+                e, n, _z, w, d, _h, yaw, _roll = er[8 * i:8 * i + 8]
+                rings.append(("%s (economy) #%d" % (kd["name"], i),
+                              footprint_ring(e, n, w, d, math.cos(yaw), math.sin(yaw))))
+    return rings
+
+
+def wall_building_problems(spec, out_dir=None, clear_m=WALL_CLEAR_M, clear_by_wall=None, select=None,
+                           skip=(), shapes=BUILDING_SHAPES, exempt=()):
+    """Buildings a wall runs through or stands within ``clear_m`` of (beyond the wall's own
+    half-thickness). ``clear_by_wall`` maps a wall name to its own clearance, ``exempt`` is
+    footprint-name prefixes that may touch a wall (a gatehouse), ``skip`` is prefixes left out
+    of the footprints altogether. Returns problem strings, empty when no wall touches a
+    building; a spec with no wall passes."""
+    bad = []
+    rings = [(n, r) for n, r in building_rings(spec, out_dir, shapes, skip) if not n.startswith(tuple(exempt))]
+    for wname, half, segs in wall_centrelines(spec, select):
+        clear = half + (clear_by_wall or {}).get(wname, clear_m)
+        cut = [n for n, r in rings if wall_cuts(r, segs, clear)]
+        if cut:
+            bad.append("%s runs through %d building(s): %s" % (wname, len(cut), ", ".join(cut[:6])))
+    return bad
+
+
+def bridge_problems(spec, road_of=None, end_tol_m=1.0, z_tol_m=0.2, min_crown_m=2.0):
+    """Each bridge meets its road at both ends and shows an arch: a road row within
+    ``end_tol_m`` of each end, its top within ``z_tol_m`` of the deck's end height; a humped
+    deck, a ring of voussoirs, and the crown at least ``min_crown_m`` over the water.
+    A bridge is a ``bridge`` point; ``road_of(point)`` names the line it carries (default: the
+    text after "Bridge — " in its name)."""
+    bad = []
+    lines = {}
+    for ln in spec.get("lines", []):
+        lines.setdefault(ln["props"]["name"], []).extend(ln["rows"])
+    for pt in spec.get("points", []):
+        if pt.get("shape") != "bridge":
+            continue
+        nm = pt["props"]["name"]
+        road = road_of(pt) if road_of else (nm.split(BRIDGE_ROAD_SEP, 1)[1] if BRIDGE_ROAD_SEP in nm else None)
+        prm = pt.get("params", {})
+        w, _d, h = pt["dims"]
+        a = math.radians(pt["rot_deg"])
+        end_z = pt["base"] + h * (1.0 - prm.get("hump", 0.0))
+        for sgn, which in ((-1, "near"), (1, "far")):
+            e = (pt["at"][0] + math.cos(a) * w / 2 * sgn, pt["at"][1] + math.sin(a) * w / 2 * sgn)
+            near = [r for r in lines.get(road, ())
+                    if math.hypot((r[0] + r[2]) / 2 - e[0], (r[1] + r[3]) / 2 - e[1]) < end_tol_m]
+            if not near:
+                bad.append("%s: %s does not reach its %s end" % (nm, road, which))
+            elif min(abs(r[4] - end_z) for r in near) > z_tol_m:
+                bad.append("%s: %s meets its %s end %.2f m off the deck"
+                           % (nm, road, which, min(abs(r[4] - end_z) for r in near)))
+        if prm.get("hump", 0.0) < 0.2 or not prm.get("ring"):
+            bad.append("%s: no humped deck and arch ring, so the arch does not read" % nm)
+        elif h * prm.get("rise", 0.0) - 0.8 < min_crown_m:
+            bad.append("%s: the arch's crown is under %.0f m over the water" % (nm, min_crown_m))
+    return bad
+
+
+def wall_tower_problems(spec, proud_m=1.5, select=None):
+    """A round tower on a wall must stand proud of it. Pontus Forge's towers were 4.2 m in
+    radius on a 7 m wall (0.7 m proud a side), so the wall read as running through round
+    buildings, and no footprint test sees that: the spec showed no overlaps (dv-k4n.400).
+    Every ``cyl`` point named a tower whose centre is within its radius plus the wall's
+    half-thickness of a wall's centre line must have radius at least half-thickness +
+    ``proud_m``."""
+    bad = []
+    walls = wall_centrelines(spec, select)
+    for pt in spec.get("points", []):
+        nm = pt["props"].get("name", "")
+        if pt.get("shape") != "cyl" or "tower" not in nm.lower():
+            continue
+        r = pt["dims"][0]
+        for wname, half, segs in walls:
+            d = min((_seg_dist(pt["at"], a, b) for a, b in segs), default=1e9)
+            if d < r + half and r - half < proud_m:
+                bad.append("%s (r %.1f m) stands on %s (%.1f m thick) only %.1f m proud, under the %.1f m "
+                           "that stops the wall reading as running through it"
+                           % (nm, r, wname, 2 * half, r - half, proud_m))
+    return bad
+
+
+def scene_fault_problems(spec, out_dir=None, **kw):
+    """The shared checks a site's check_spec calls: walls through buildings, bridges the road
+    does not meet, towers no wider than their wall. ``kw`` goes to wall_building_problems (clear_m,
+    clear_by_wall, select, skip, exempt); ``bridge_road_of=`` to bridge_problems and
+    ``tower_proud_m=`` to wall_tower_problems."""
+    road_of = kw.pop("bridge_road_of", None)
+    proud = kw.pop("tower_proud_m", 1.5)
+    return (wall_building_problems(spec, out_dir, **kw) + wall_tower_problems(spec, proud, kw.get("select"))
+            + bridge_problems(spec, road_of))
+
+
+
 def eye_sight_problems(spec, out_dir, clear_m=40.0):
     """Eye-height cameras whose sight line runs into a generated fill block, or a scatter item
     (a tree, a hull, a rack), within `clear_m`.
