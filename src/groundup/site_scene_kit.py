@@ -1932,6 +1932,7 @@ BUILDING_SHAPES = ("house", "hipped", "pitched", "stepped", "courtyard", "awning
                    "roundhouse", "leanto", "stack", "box", "kiln")
 WALL_CLEAR_M = 2.0           # beyond the wall's half-thickness; a site may override. GENERATED.
 WALL_GAP_M = 60.0            # two wall rows farther apart than this are a gate, not wall
+WALL_PART_RE = re.compile(r"\bgate|\btower", re.I)   # a gate or tower belongs to the wall it stands on
 WALL_TYPES = ("defence", "ring wall")   # props.type of a wall that keeps people out or in a place
 BRIDGE_ROAD_SEP = "Bridge — "      # a bridge point is named "Bridge — <the road it carries>"
 
@@ -2054,11 +2055,13 @@ def wall_building_problems(spec, out_dir=None, clear_m=WALL_CLEAR_M, clear_by_wa
                            skip=(), shapes=BUILDING_SHAPES, exempt=()):
     """Buildings a wall runs through or stands within ``clear_m`` of (beyond the wall's own
     half-thickness). ``clear_by_wall`` maps a wall name to its own clearance, ``exempt`` is
-    footprint-name prefixes that may touch a wall (a gatehouse), ``skip`` is prefixes left out
+    footprint-name prefixes that may touch a wall (a gatehouse; any name with "gate" or "tower"
+    already may, towers having their own proud test), ``skip`` is prefixes left out
     of the footprints altogether. Returns problem strings, empty when no wall touches a
     building; a spec with no wall passes."""
     bad = []
-    rings = [(n, r) for n, r in building_rings(spec, out_dir, shapes, skip) if not n.startswith(tuple(exempt))]
+    rings = [(n, r) for n, r in building_rings(spec, out_dir, shapes, skip)
+             if not n.startswith(tuple(exempt)) and not WALL_PART_RE.search(n)]
     for wname, half, segs in wall_centrelines(spec, select):
         clear = half + (clear_by_wall or {}).get(wname, clear_m)
         cut = [n for n, r in rings if wall_cuts(r, segs, clear)]

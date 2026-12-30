@@ -604,8 +604,10 @@ def scene_fault_checks():
     check(K.wall_building_problems(spec) == [], "only defence walls are tested, not a corral's")
     gate = wall("The wall", 0.0, 3.5)
     gate["rows"] = [r for r in gate["rows"] if not -30 <= r[0] <= 30]
-    spec["walls"], spec["points"] = [gate], [hall("Gatehouse", 0.0, 0.0, 20.0, 8.0)]
+    spec["walls"], spec["points"] = [gate], [hall("Granary", 0.0, 0.0, 20.0, 8.0)]
     check(K.wall_building_problems(spec) == [], "a gap in a wall's rows is a gate, not wall")
+    spec["walls"], spec["points"] = [wall("The wall", 0.0, 3.5)], [hall("Outer gate 3 tower L", 0.0, 0.0, 6.0, 6.0)]
+    check(K.wall_building_problems(spec) == [], "a gate or tower named footprint belongs to its wall")
 
     def tower(r):
         return {"at": [0.0, 0.0], "shape": "cyl", "dims": [r, 7.5], "rot_deg": 0.0, "base": 0.0,
