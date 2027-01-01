@@ -155,11 +155,12 @@ def build(name, out_root, render=False, sheets=True, log=print):
         "terrain": terrain,
         "scatter": scatter,
         "sea": site["sea"],
-        "sun": site["sun"],
+        "sun": dict(site["sun"]),
         "cameras": cameras,
         "render": {"engine": "CYCLES", "samples": 12, "resolution": [960, 540], "stamp": True,
                    "contact_sheet": False},
     }
+    K.resolve_sun(spec, ctx)                                 # a dated sun takes the site's latitude and orbit
     with open(os.path.join(sc, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=1, sort_keys=True)
     log("[site] %s scene: %d scatter items; spec sha %s" % (

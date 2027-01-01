@@ -1069,7 +1069,11 @@ def frame_config(spec):
             raise ValueError("render.motion_blur needs render.frames")
     for c in spec.get("cameras", []):
         check_keys("camera %s" % c["name"], c, camera_fields(c))
-    check_keys("sun", spec.get("sun") or {}, SUN_FIELDS)
+    sun = spec.get("sun") or {}
+    if ("date" in sun or "hour" in sun) and not ("azimuth_deg" in sun and "elevation_deg" in sun):
+        raise ValueError("sun: a date and hour still need site_scene_kit.resolve_sun to turn them "
+                         "into azimuth_deg and elevation_deg")
+    check_keys("sun", sun, SUN_FIELDS)
     return {"frames": list(fr) if fr is not None else None, "fps": fps, "shutter": shutter}
 
 
@@ -1085,6 +1089,30 @@ def frames_arg(text, frames):
     if not frames[0] <= got[0] <= got[1] <= frames[1]:
         raise ValueError("--frames %s is not inside the job's %d-%d" % (text, frames[0], frames[1]))
     return got
+
+
+# ``world.sky``: 1 is a clear day's air, aerosol and ozone; strength scales the sky's own units
+# to the kit's sun lamp, whose energy is 7 for a clear overhead sun (site_scene_kit.clear_sun).
+SKY_DEFAULTS = {"air": 1.0, "aerosol": 1.0, "ozone": 1.0, "altitude_m": 0.0, "strength": 7.0 / 131.1}
+
+
+def sky_config(world):
+    """``world.sky`` with its defaults filled in, or None without one."""
+    sky = world.get("sky")
+    if sky is None:
+        return None
+    if not isinstance(sky, dict):
+        raise ValueError("world.sky must be an object")
+    if world.get("hdri"):
+        raise ValueError("world has both a sky and an hdri; keep one")
+    extra = sorted(set(sky) - set(SKY_DEFAULTS))
+    if extra:
+        raise ValueError("world.sky: a sky has no %s (known: %s)" % (", ".join(extra), ", ".join(SKY_DEFAULTS)))
+    c = dict(SKY_DEFAULTS, **sky)
+    for k, v in c.items():
+        if not _number(v) or v < 0 or (k in ("air", "aerosol", "ozone") and v > 10):
+            raise ValueError("world.sky.%s is out of range: %r" % (k, v))
+    return c
 
 
 SUN_FIELDS = {"azimuth_deg": None, "elevation_deg": None, "energy": 7.0}
@@ -2435,6 +2463,39 @@ if hdri:
     wl.new(mp.outputs["Vector"], env.inputs["Vector"])
     wl.new(env.outputs["Color"], bg.inputs["Color"])
     bg.inputs["Strength"].default_value = hdri.get("strength", 1.0)
+SKY = sky_config(spec.get("world") or {})
+if SKY:
+    # Blender's own physical sky, without its sun disc: the sun lamp is the sun. 4.2 calls the
+    # model NISHITA and the haze dust; 5.x splits the model in two and says aerosol.
+    sn = world.node_tree.nodes.new("ShaderNodeTexSky")
+    for model in ("MULTIPLE_SCATTERING", "NISHITA"):
+        try:
+            sn.sky_type = model
+            break
+        except TypeError:
+            continue
+    sn.sun_disc = False
+    sn.air_density, sn.ozone_density, sn.altitude = SKY["air"], SKY["ozone"], SKY["altitude_m"]
+    setattr(sn, "aerosol_density" if hasattr(sn, "aerosol_density") else "dust_density", SKY["aerosol"])
+    # the model is black under the horizon, which shows past the end of the sea or the ground:
+    # every direction below it looks at the horizon instead
+    _n, _l = world.node_tree.nodes, world.node_tree.links
+    tc, up = _n.new("ShaderNodeTexCoord"), _n.new("ShaderNodeVectorMath")
+    up.operation = "MAXIMUM"
+    up.inputs[1].default_value = (-2.0, -2.0, 0.002)
+    _l.new(tc.outputs["Generated"], up.inputs[0])
+    _l.new(up.outputs["Vector"], sn.inputs["Vector"])
+    _l.new(sn.outputs["Color"], bg.inputs["Color"])
+    bg.inputs["Strength"].default_value = SKY["strength"]
+
+    def sky_to(v):
+        sn.sun_elevation, sn.sun_rotation = math.radians(v["elevation_deg"]), math.radians(v["azimuth_deg"])
+    sky_to(_sun0)
+    if spec["sun"].get("keys") and TIME["frames"]:
+        for f in range(TIME["frames"][0] - 1, TIME["frames"][1] + 2):
+            sky_to(keyed_at(spec["sun"], SUN_FIELDS, f))
+            sn.keyframe_insert("sun_elevation", frame=f)
+            sn.keyframe_insert("sun_rotation", frame=f)
 mist = scene.world.mist_settings
 mist.start, mist.depth = 4000, 30000
 

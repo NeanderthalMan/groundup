@@ -75,6 +75,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import paths  # noqa: E402
+import site_context as SC  # noqa: E402
 MAC_BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 
 
@@ -223,12 +224,89 @@ def render_rules():
 def render_problems(spec):
     """What the render half would refuse (exit 2) in the spec's output, frames and keys."""
     R, bad = render_rules(), []
-    for check in (lambda: R["output_config"](spec.get("render") or {}), lambda: R["frame_config"](spec)):
+    for check in (lambda: R["output_config"](spec.get("render") or {}), lambda: R["frame_config"](spec),
+                  lambda: R["sky_config"](spec.get("world") or {})):
         try:
             check()
         except ValueError as exc:
             bad.append(str(exc))
     return bad
+
+
+# The direct sun of Blender's own physical sky, as linear Rec.709 irradiance: what it is above the
+# air, and the optical depth one air mass adds per unit of air and of aerosol. Fitted to Cycles
+# renders of a white plane under its sun disc (4.2, elevations 2-90 deg); it is within 6% of them
+# from 10 deg up, so the kit's sun lamp and the sky behind it agree.
+SUN_TOP = (164.0, 144.0, 134.1)
+SUN_AIR = (0.0386, 0.0885, 0.2244)
+SUN_AEROSOL = 0.0331
+SKY_STRENGTH = 7.0 / 131.1         # a clear overhead sun is then the kit's default energy, 7
+
+
+def clear_sun(elevation_deg, air=1.0, aerosol=1.0, flux=1.0, strength=SKY_STRENGTH):
+    """(energy, "#rrggbb") of the sun lamp under a clear physical sky. Below the horizon: 0."""
+    if elevation_deg <= 0:
+        return 0.0, "#ffffff"
+    mass = 1.0 / (math.sin(math.radians(elevation_deg))          # Kasten and Young 1989
+                  + 0.50572 * (elevation_deg + 6.07995) ** -1.6364)
+    rgb = [top * math.exp(-(a * air + SUN_AEROSOL * aerosol) * mass) for top, a in zip(SUN_TOP, SUN_AIR)]
+    peak = max(rgb)
+    srgb = [12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055 for c in (v / peak for v in rgb)]
+    return peak * strength * flux, "#%02x%02x%02x" % tuple(int(round(255 * c)) for c in srgb)
+
+
+# The same sky's own light on level ground, by sun elevation (the same renders, one unit of each).
+SKY_LIGHT = ((-10, (0, 0, 0)), (-5, (0.02, 0.02, 0.03)), (-2, (0.31, 0.34, 0.42)), (2, (2.0, 2.3, 2.41)),
+             (5, (3.19, 3.93, 4.45)), (10, (4.53, 5.71, 7.11)), (20, (6.0, 7.52, 10.09)),
+             (40, (7.17, 8.96, 12.69)), (60, (7.6, 9.54, 13.88)), (90, (7.76, 9.79, 14.47)))
+
+
+def sky_light(elevation_deg):
+    """Mean radiance (linear Rec.709) of a clear sky at strength 1, for a reader with no sky model."""
+    e = max(SKY_LIGHT[0][0], min(90.0, elevation_deg))
+    for (e0, a), (e1, b) in zip(SKY_LIGHT, SKY_LIGHT[1:]):
+        if e <= e1:
+            t = (e - e0) / (e1 - e0)
+            return tuple((x + (y - x) * t) / math.pi for x, y in zip(a, b))
+
+
+def resolve_sun(spec, ctx):
+    """Turn a dated sun into the numbers a job carries. ``spec["sun"]`` may name ``date``
+    ("MM-DD" or a day of the year) and ``hour`` (local solar time) in place of a direction; the
+    direction, energy and colour come from ``ctx``'s latitude and orbit, and a physical sky goes
+    into ``world.sky`` unless the world already has a sky or an HDRI. Whatever the spec gives
+    explicitly stays: a sun with its own ``azimuth_deg`` and ``elevation_deg`` is left alone.
+    Records what it derived, and from what, under ``sun.derived``. Returns ``spec``."""
+    sun = spec["sun"]
+    if "date" not in sun and "hour" not in sun:
+        return spec
+    if "azimuth_deg" in sun and "elevation_deg" in sun:
+        return spec
+    if "azimuth_deg" in sun or "elevation_deg" in sun:
+        raise ValueError("sun: give both azimuth_deg and elevation_deg, or neither with a date and hour")
+    if "date" not in sun or "hour" not in sun:
+        raise ValueError("sun: a dated sun needs both date and hour")
+    if sun.get("keys"):
+        raise ValueError("sun: a dated sun cannot carry keys; key azimuth_deg and elevation_deg instead")
+    ctx = SC.get(ctx)
+    at = SC.sun_at(ctx.lat, ctx.orbit, sun["date"], sun["hour"])
+    world = spec.setdefault("world", {})
+    if "sky" not in world and "hdri" not in world:
+        world["sky"] = {}
+    sky = render_rules()["sky_config"](world) or render_rules()["sky_config"]({"sky": {}})
+    if "sky" in world:
+        world["sky"] = dict(sky, strength=round(sky["strength"] * at["flux"], 6))
+    energy, colour = clear_sun(at["elevation_deg"], sky["air"], sky["aerosol"], at["flux"], sky["strength"])
+    given = [k for k in ("energy", "color") if k in sun]
+    sun["azimuth_deg"], sun["elevation_deg"] = round(at["azimuth_deg"], 4), round(at["elevation_deg"], 4)
+    sun.setdefault("energy", round(energy, 4))
+    sun.setdefault("color", colour)
+    src = ctx.climate.get("orbit") if isinstance(ctx.climate, dict) else None
+    sun["derived"] = {"lat": ctx.lat, "orbit": list(ctx.orbit), "declination_deg": round(at["declination_deg"], 4),
+                      "flux": round(at["flux"], 6), "given": given,
+                      "source": "site_context.sun_at for %s, %s at %g h local solar time%s" % (
+                          ctx.name, sun["date"], sun["hour"], "; orbit: %s" % (src,) if src else "")}
+    return spec
 
 
 def camera_at(cam, frame):

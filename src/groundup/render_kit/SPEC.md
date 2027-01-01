@@ -220,7 +220,18 @@ or `"shape": "box"` with `"dims": [w, d, h]` and `"rot_deg"`, plus `material` an
 `sun`: `azimuth_deg` (clockwise from north), `elevation_deg`, optional `energy` and `color`. It may
 carry `keys` and `interp` as a camera does, each key setting any of `azimuth_deg`, `elevation_deg`
 and `energy`. Azimuth is read as a plain number, so a sun that crosses north goes past 360.
-`world`: optional background `color` and `strength`.
+`world`: optional background `color` and `strength`, or an `hdri`, or a `sky`.
+
+`world.sky` is Blender's physical sky, and it follows the sun's direction, keys included. Every
+field is optional and `{}` is a clear day: `air`, `aerosol` (haze and dust) and `ozone`, each 1 for
+a clear day and up to 10; `altitude_m`; `strength`, which defaults to the value that matches a sun
+lamp of energy 7. The sun is still the lamp: the sky draws no disc.
+
+A builder can name a time instead of a direction: `"sun": {"date": "06-21", "hour": 9.5}`, in local
+solar time. `site_scene_kit.resolve_sun(spec, ctx)` turns that into the numbers above from the site
+context's latitude and orbit, adds the energy and colour a clear sky leaves the sun and a
+`world.sky`, and records where they came from in `sun.derived`. A job that still has only a date
+when it reaches Blender is refused (exit 2). A sun with its own azimuth and elevation is left alone.
 
 ## cameras
 

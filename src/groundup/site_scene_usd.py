@@ -886,6 +886,12 @@ class Exporter:
             dome = Gf.Matrix4d(0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, 0, 0, 0, 1)
             turn = Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), -hdri.get("rotation_deg", 0.0)))
             sky.AddTransformOp().Set(dome * turn)
+        elif rules["sky_config"](W):
+            # UsdLux has no sky model: an even dome of the clear sky's mean colour stands in for it
+            c, el = rules["sky_config"](W), rules["keyed_at"](S, rules["SUN_FIELDS"], self.samples(S)[0][1])
+            sky.CreateColorAttr(Gf.Vec3f(*K.sky_light(el["elevation_deg"])))
+            sky.CreateIntensityAttr(float(c["strength"]))
+            note(sky.GetPrim(), {}, W, not_carried="a physical sky (world.sky), here an even dome of its mean colour")
         else:
             sky.CreateColorAttr(Gf.Vec3f(*linear(W.get("color", "#c9d3d6"))))
             sky.CreateIntensityAttr(float(W.get("strength", 0.35)))

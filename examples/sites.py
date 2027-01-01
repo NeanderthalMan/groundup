@@ -57,7 +57,7 @@ COVE = {
         communities=_communities("coastal_cove example")),
     "step": 25.0, "ground": cove_ground, "sea": True,
     "erosion": {"years": 60000.0, "dt": 1000.0, "cutoff_m": 500.0, "defacet_m": 0.0, "seed": 4},
-    "sun": {"azimuth_deg": 150, "elevation_deg": 32},
+    "sun": {"date": "05-20", "hour": 9.0},                    # resolve_sun gives it a direction and a sky
     "what": "a synthetic cove bitten into a rising coast, with a hill and a headland ridge",
 }
 

@@ -90,6 +90,40 @@ def names():
     return sorted(_REGISTRY)
 
 
+MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def day_of_year(date):
+    """Day of year (0 = 1 January) from "MM-DD" on the modern calendar, or a plain number."""
+    if isinstance(date, (int, float)) and not isinstance(date, bool):
+        if not 0 <= date < 366:
+            raise ValueError("a day of the year runs from 0 to 365, not %r" % (date,))
+        return float(date)
+    try:
+        month, day = (int(x) for x in str(date).split("-"))
+    except ValueError:
+        raise ValueError("a date is MM-DD or a day of the year, not %r" % (date,)) from None
+    if not (1 <= month <= 12 and 1 <= day <= MONTH_DAYS[month - 1]):
+        raise ValueError("no such date: %r" % (date,))
+    return float(sum(MONTH_DAYS[:month - 1]) + day - 1)
+
+
+def sun_at(lat, orbit, date, hour):
+    """Where the sun stands at ``hour`` of local solar time (12 = it crosses the meridian) on
+    ``date`` (day_of_year): azimuth_deg clockwise from north, elevation_deg (no refraction),
+    declination_deg and flux, that day's (a/r)^2."""
+    if not 0 <= hour <= 24:
+        raise ValueError("the hour runs from 0 to 24, not %r" % (hour,))
+    dec_deg, _, flux = sun_on_day(day_of_year(date) + hour / 24.0, orbit)
+    dec, phi, H = math.radians(dec_deg), math.radians(lat), math.radians(15.0 * (hour - 12.0))
+    e = -math.cos(dec) * math.sin(H)
+    n = math.sin(dec) * math.cos(phi) - math.cos(dec) * math.cos(H) * math.sin(phi)
+    up = math.sin(dec) * math.sin(phi) + math.cos(dec) * math.cos(H) * math.cos(phi)
+    return {"azimuth_deg": math.degrees(math.atan2(e, n)) % 360.0,
+            "elevation_deg": math.degrees(math.asin(max(-1.0, min(1.0, up)))),
+            "declination_deg": dec_deg, "flux": flux}
+
+
 # ── generic plant communities ─────────────────────────────────────────────────────────────
 # A temperate forest-steppe set: code, key, name, the niche on moisture (W), soil depth (m),
 # growing-season insolation ratio (sun) and slope (deg) as trapezoids, a prior weight, the tree
