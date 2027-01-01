@@ -70,6 +70,12 @@ fixture. `python3 examples/run_all.py` writes them to `examples/out/`. See
 
 Quick Cycles stills (12 samples) of the three example jobs, rendered with Blender 5.1.
 
+![Eye height in the upland valley](examples/sheets/near_ground.jpg)
+![The valley's stream](examples/sheets/near_stream.jpg)
+
+`build_site.py upland_valley --near` at eye height (48 samples, Blender 4.2). The plain trees are
+the scene's stand-ins, drawn when no baked plant library is set.
+
 ## Selftests
 
     python3 tools/run_selftests.py
