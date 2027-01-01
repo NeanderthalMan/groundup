@@ -492,6 +492,7 @@ class Exporter:
             self.instances("/World/Scatter", sc, sc.get("layers", {}), sc, self.counts["scatter"])
         self.economy()
         self.banks()
+        self.grass()
         self.cameras()
         self.lights()
         self.air()
@@ -830,6 +831,42 @@ class Exporter:
                       [self.mat("sea" if r["material"] == "water" else r["material"])], t, E, mode=t.get("mode"))
         if inst.get("count"):
             self.instances("/World/Economy/Instances", inst, E.get("layers", {}), E, self.counts["economy"])
+
+    def grass(self):
+        """The ground cover, each clump leaning as the mean wind has it: the gusts are Blender's."""
+        g = self.spec.get("grass")
+        if not (g and g.get("count")):
+            return
+        rules, job = K.render_rules(), self.job
+        wind = rules["wind_config"](self.spec)
+        lean = rules["GRASS_BEND"] * rules["wind_waves"](wind)[0] if wind else 0.0
+        toward = math.radians(270.0 - wind["from_deg"]) if wind else 0.0
+        V, M, T = job.floats(g["verts"]), job.bytes(g["mats"]), array.array("i")
+        with open(job.file(g["tris"]), "rb") as fh:
+            T.frombytes(fh.read())
+        if sys.byteorder == "big":
+            T.byteswap()
+        path, protos = "/World/GroundCover", []
+        UsdGeom.PointInstancer.Define(self.stage, path)
+        self.scope(path + "/Prototypes")
+        mats = {k: [put_material(self.stage, self.child("/World/Materials", "grass_%s_%s" % (k, m)), tuple(c), 0.55)
+                    for m, c in zip(g["materials"], cols)] for k, cols in g["colors"].items()}
+        for i, v in enumerate(g["variants"]):
+            (v0, vn), (t0, tn) = v["verts"], v["tris"]
+            pts = [tuple(V[3 * q:3 * q + 3]) for q in range(v0, v0 + vn)]
+            pts = [rules["bent"](p, v["h"], lean) for p in pts] if lean else pts
+            used = sorted(set(M[t0:t0 + tn]))
+            m = self.mesh(path + "/Prototypes", "%s_%02d" % (v["kind"], i),
+                          (pts, [tuple(T[3 * q:3 * q + 3]) for q in range(t0, t0 + tn)],
+                           [used.index(x) for x in M[t0:t0 + tn]]), [mats[v["kind"]][u] for u in used], g, generated=True)
+            protos.append(m.GetPath())
+        rows, k = job.floats(g["rows"]), g["stride"]
+        R = [rows[i:i + k] for i in range(0, len(rows), k)]
+        pi = self.instancer(path, protos, [int(r[6]) for r in R], [(r[0], r[1], r[2]) for r in R],
+                            [(math.cos((r[3] + toward) / 2), 0, 0, math.sin((r[3] + toward) / 2)) for r in R],
+                            [(r[4], r[4], r[5]) for r in R])
+        note(pi.GetPrim(), g, count=len(R), reach_m=g["params"]["reach_m"], wind=wind, generated=True,
+             not_carried="the gusts: every clump leans as the mean wind has it" if wind else None)
 
     def banks(self):
         B = self.spec.get("banks")

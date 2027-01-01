@@ -31,6 +31,7 @@ import sites as S  # noqa: E402  (also puts the library on sys.path)
 import ecosystem_fauna as EF  # noqa: E402
 import ecosystem_kit as X  # noqa: E402
 import erosion_kit as EK  # noqa: E402
+import site_grass as GS  # noqa: E402
 import site_ground as GR  # noqa: E402
 import site_overrides as OV  # noqa: E402
 import site_scene_kit as K  # noqa: E402
@@ -202,6 +203,8 @@ def build(name, out_root, render=False, sheets=True, log=print, overrides=(), ne
         for c in eyes:                                       # over the refined ground, not the grid's
             c["eye"][2] = float(fine.eval(*(X.np.array([x]) for x in c["eye"][:2]))[0][0]) + 1.7
         gr = GR.refine(sc, spec, GR.fields_of(er, res, x0, y0, step), notes, paths=herd)
+        blades = GS.sow(sc, spec, gr)
+        log("[site] %s ground cover: %d clumps" % (name, blades))
         n = spec["terrain"]["near"]
         log("[site] %s ground: %d cells, finest %.2f m, eyes %s m up; sha %s" % (
             name, n["counts"]["cells"], gr.p["finest_m"], n["cameras"], n["sha256"]["verts"][:12]))

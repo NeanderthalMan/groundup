@@ -71,12 +71,24 @@ RELIEF = {"soil": (0.045, 0.75), "grass": (0.065, 0.55), "scree": (0.1, 0.4), "r
 DEFAULTS = {"finest_m": 0.1, "ratio": 0.012, "max_cells": 1500000, "seed": 1, "relief": 1.0,
             "margin_m": 3.0, "fade_m": 400.0, "wear_m": 0.12, "detail_reach_m": 150.0, "river_reach_m": 700.0}
 FIELDS = ("slope", "wetness", "curvature", "scree", "talus", "debris", "block_field", "rock", "cliff",
-          "riparian", "saturated", "cover", "community")
+          "riparian", "saturated", "cover", "community", "forage")
 
 
 def _smooth(x, a, b):
     t = np.clip((x - a) / (b - a), 0.0, 1.0)
     return t * t * (3 - 2 * t)
+
+
+def lattice(i, j, seed):
+    """Evenly spread numbers in [0, 1) from a lattice cell. Each of the three is stirred in before
+    the next, since cells folded together first would collide and repeat."""
+    h = np.full(np.shape(i), (seed * 2654435761 + 374761393) & 0xFFFFFFFF, np.int64)
+    for k in (i, j):
+        h = ((h ^ (np.asarray(k, np.int64) & 0xFFFFFFFF)) * 2246822519 & 0xFFFFFFFF)
+        h = ((h ^ (h >> 15)) * 3266489917) & 0xFFFFFFFF
+        h = h ^ (h >> 13)
+    h = (h * 668265263) & 0xFFFFFFFF
+    return (h ^ (h >> 16)) / 4294967296.0
 
 
 def noise(u, v, wave, seed):
@@ -88,10 +100,7 @@ def noise(u, v, wave, seed):
     i, j = i.astype(np.int64), j.astype(np.int64)
 
     def at(di, dj):
-        h = (((i + di) * 73856093) ^ ((j + dj) * 19349663) ^ (seed * 2654435761)) & 0xFFFFFFFF
-        h = ((h ^ (h >> 15)) * 2246822519) & 0xFFFFFFFF
-        h = ((h ^ (h >> 13)) * 3266489917) & 0xFFFFFFFF
-        return ((h ^ (h >> 16)) & 0xFFFFFF) / float(0x800000) - 1.0
+        return 2.0 * lattice(i + di, j + dj, seed) - 1.0
     a, b, c, d = at(0, 0), at(1, 0), at(0, 1), at(1, 1)
     return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
 

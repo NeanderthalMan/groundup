@@ -168,10 +168,13 @@ def main():
 
         def over(gr, n_, a=-15, b=-2):
             return gr.eval(*gr.uv(np.linspace(a, b, 60), np.full(60, float(n_))))
+        # a path fills hollows as well as cutting humps, so how far it sinks is read without relief
+        smooth = [G.Ground(d, s, masks(), relief=0.0, **kw) for s, kw in ((spec, {"paths": herd}), (dict(spec, economy={}), {}))]
         for n_ in (-4.5, 10):
-            z, L, _ = over(g, n_)
-            z0, L0, _ = over(plain, n_)
-            check((z0 - z).mean() > 0.05 and L["wear"].mean() > 0.7 and L["grass"].mean() < 0.1, "trodden ground at %s: %s" % (n_, L["wear"].mean()))
+            L = over(g, n_)[1]
+            sunk = (over(smooth[1], n_)[0] - over(smooth[0], n_)[0]).mean()
+            check(0.08 < sunk < 0.121 and np.std(over(g, n_)[0] - over(smooth[0], n_)[0]) < 0.6 * np.std(over(plain, n_)[0] - over(smooth[1], n_)[0])
+                  and L["wear"].mean() > 0.7 and L["grass"].mean() < 0.1, "trodden ground at %s: %s" % (n_, L["wear"].mean()))
         check(np.allclose(over(g, 25)[0], over(plain, 25)[0]), "and the ground beside it is as it was")
         damp = masks()
         damp["arrays"]["wetness"][:] = 14.0

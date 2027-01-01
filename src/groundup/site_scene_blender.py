@@ -1263,6 +1263,62 @@ def keyed_at(item, fields, frame):
     return out
 
 
+# The wind (kit v8), one field for everything that bends: gusts are waves travelling downwind.
+# Strength is 0 (still) to 1 (as far as a plant bends); a reader multiplies it by its own angle.
+WIND_FIELDS = {"from_deg": 250.0, "speed_ms": 4.0, "gust": 0.6, "seed": 1}
+GRASS_POSES, GRASS_BEND = 12, 1.15                      # poses a clump is baked in, radians at the last
+
+
+def wind_config(spec):
+    """The ``wind`` block whole, or None. ``from_deg`` is a compass bearing, as weather reports."""
+    w = spec.get("wind")
+    if not w:
+        return None
+    bad = sorted(set(w) - set(WIND_FIELDS) - {"source"})
+    if bad:
+        raise ValueError("wind has no %s (known: %s)" % (", ".join(bad), ", ".join(sorted(WIND_FIELDS))))
+    w = dict(WIND_FIELDS, **w)
+    for k in WIND_FIELDS:
+        if isinstance(w[k], bool) or not isinstance(w[k], (int, float)) or not math.isfinite(w[k]):
+            raise ValueError("wind.%s must be a number" % k)
+    if not 0 <= w["speed_ms"] <= 60 or not 0 <= w["gust"] <= 1:
+        raise ValueError("wind needs speed_ms 0 to 60 and gust 0 to 1")
+    return w
+
+
+def wind_waves(w):
+    """(mean strength, [(east, north, per second, phase, strength)]): strength at a place and time
+    is the mean plus each wave's strength * sin(east * e + north * n - per_second * t + phase)."""
+    mean = 1.0 - math.exp(-w["speed_ms"] / 9.0)
+    down = math.radians(w["from_deg"] + 180.0)
+    waves, x = [], (int(w["seed"]) * 48271 + 11) % 2147483647
+    for k, long_m in enumerate((47.0, 29.0, 17.0, 11.0, 6.1, 3.7)):
+        x = x * 48271 % 2147483647                       # a fixed little generator, the same everywhere
+        side = (x / 2147483647.0 - 0.5) * 1.1
+        x = x * 48271 % 2147483647
+        q = 2 * math.pi / long_m
+        waves.append((q * math.sin(down + side), q * math.cos(down + side), q * w["speed_ms"] * 0.8,
+                      2 * math.pi * x / 2147483647.0, mean * w["gust"] * (0.36, 0.3, 0.26, 0.2, 0.12, 0.07)[k]))
+    return mean, waves
+
+
+def wind_at(w, e, n, t):
+    """The wind's strength, 0 to 1, at a place (metres) and time (seconds)."""
+    mean, waves = wind_waves(w)
+    return max(0.0, min(1.0, mean + sum(a * math.sin(x * e + y * n - o * t + p) for x, y, o, p, a in waves)))
+
+
+def bent(v, h, angle):
+    """A point of a plant ``h`` tall once its top leans ``angle`` radians toward +x: the stem is an
+    arc, so it bends more the higher it is and keeps its length."""
+    z = max(0.0, v[2])
+    a = angle * z / h
+    if abs(a) < 1e-6:
+        return (v[0], v[1], v[2])
+    r = h / angle
+    return (r * (1 - math.cos(a)) + v[0] * math.cos(a), v[1], r * math.sin(a) - v[0] * math.sin(a))
+
+
 # ── end render rules ────────────────────────────────────────────────────────────────────
 
 
@@ -2553,6 +2609,134 @@ if EC:
     print("economy:", json.dumps(ECON_COUNTS), flush=True)
 
 
+# ── ground cover (kit v8): clumps instanced by the hundred thousand, bent by the wind ──────
+def grass_group(name, coll, wind):
+    """Instance on Points where each point picks, every frame, the pose of its clump that the
+    wind there bends it to, and leans the little way left to the next pose."""
+    ng = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    nd, ln = ng.nodes, ng.links
+
+    def math_(op, *vals):
+        m_ = nd.new("ShaderNodeMath")
+        m_.operation = op
+        for sock, v in zip(m_.inputs, vals):
+            if hasattr(v, "is_output"):
+                ln.new(v, sock)
+            else:
+                sock.default_value = v
+        return m_.outputs[0]
+
+    def attr(nm, kind="FLOAT"):
+        a_ = nd.new("GeometryNodeInputNamedAttribute")
+        a_.data_type = kind
+        a_.inputs["Name"].default_value = nm
+        return a_.outputs["Attribute"]
+    gi, go = nd.new("NodeGroupInput"), nd.new("NodeGroupOutput")
+    iop, ci = nd.new("GeometryNodeInstanceOnPoints"), nd.new("GeometryNodeCollectionInfo")
+    ci.inputs["Collection"].default_value = coll
+    ci.inputs["Separate Children"].default_value = True
+    ci.inputs["Reset Children"].default_value = True
+    iop.inputs["Pick Instance"].default_value = True
+    strength = 0.0
+    if wind:
+        sec, sep = nd.new("GeometryNodeInputSceneTime").outputs["Seconds"], nd.new("ShaderNodeSeparateXYZ")
+        ln.new(nd.new("GeometryNodeInputPosition").outputs[0], sep.inputs[0])
+        strength, waves = wind_waves(wind)
+        calm = strength
+        for x_, y_, o_, p_, a_ in waves:
+            at = math_("MULTIPLY_ADD", sep.outputs[0], x_, math_("MULTIPLY_ADD", sep.outputs[1], y_, math_("MULTIPLY_ADD", sec, -o_, p_)))
+            strength = math_("MULTIPLY_ADD", math_("SINE", at), a_, strength)
+        # each clump also shivers on its own, faster the smaller its phase
+        ph = attr("phase")
+        shiver = math_("SINE", math_("MULTIPLY_ADD", sec, math_("MULTIPLY_ADD", ph, -4.0, 11.0), math_("MULTIPLY", ph, 628.0)))
+        strength = math_("MULTIPLY_ADD", shiver, 0.05 * calm, strength)
+    level = math_("MULTIPLY", math_("MINIMUM", math_("MAXIMUM", strength, 0.0), 1.0), float(GRASS_POSES - 1))
+    pose = math_("FLOOR", level)
+    lean = math_("MULTIPLY", math_("SUBTRACT", level, pose), 0.6 * GRASS_BEND / (GRASS_POSES - 1))
+    turn = nd.new("ShaderNodeCombineXYZ")
+    ln.new(lean, turn.inputs[1])
+    ln.new(attr("yaw"), turn.inputs[2])
+    ln.new(gi.outputs[0], iop.inputs["Points"])
+    ln.new(ci.outputs["Instances"], iop.inputs["Instance"])
+    ln.new(math_("MULTIPLY_ADD", attr("var"), float(GRASS_POSES), pose), iop.inputs["Instance Index"])
+    ln.new(turn.outputs[0], iop.inputs["Rotation"])
+    ln.new(attr("scl", "FLOAT_VECTOR"), iop.inputs["Scale"])
+    ln.new(iop.outputs[0], go.inputs[0])
+    return ng
+
+
+def leaf_material(name, rgb):
+    """A blade: light passes through it, and no two clumps are quite the same tone."""
+    mt = bpy.data.materials.new(name)
+    mt.use_nodes = True
+    n_, l_ = mt.node_tree.nodes, mt.node_tree.links
+    b_, out = n_["Principled BSDF"], n_["Material Output"]
+    hsv, info, rng = n_.new("ShaderNodeHueSaturation"), n_.new("ShaderNodeObjectInfo"), n_.new("ShaderNodeMapRange")
+    hsv.inputs["Color"].default_value = (*rgb, 1.0)
+    rng.inputs["To Min"].default_value, rng.inputs["To Max"].default_value = 0.7, 1.35
+    l_.new(info.outputs["Random"], rng.inputs["Value"])
+    l_.new(rng.outputs["Result"], hsv.inputs["Value"])
+    l_.new(hsv.outputs["Color"], b_.inputs["Base Color"])
+    b_.inputs["Roughness"].default_value = 0.55
+    thru, mx = n_.new("ShaderNodeBsdfTranslucent"), n_.new("ShaderNodeMixShader")
+    l_.new(hsv.outputs["Color"], thru.inputs["Color"])
+    mx.inputs[0].default_value = 0.35
+    l_.new(b_.outputs[0], mx.inputs[1])
+    l_.new(thru.outputs[0], mx.inputs[2])
+    l_.new(mx.outputs[0], out.inputs["Surface"])
+    return mt
+
+
+GRASS, GRASS_COUNT = spec.get("grass"), None
+if GRASS and GRASS.get("count"):
+    WIND = wind_config(spec)
+    grows = np.fromfile(job_file(GRASS["rows"]), dtype="<f4").reshape(-1, GRASS["stride"])
+    gv = np.fromfile(job_file(GRASS["verts"]), dtype="<f4").reshape(-1, 3)
+    gt = np.fromfile(job_file(GRASS["tris"]), dtype="<i4").reshape(-1, 3)
+    gm_ = np.fromfile(job_file(GRASS["mats"]), dtype="u1")
+    if len(grows) != GRASS["count"] or grows[:, 6].max() >= len(GRASS["variants"]):
+        die(2, "grass: its files do not belong together")
+    c_grass = collection("Ground cover (generated, instanced)", root)
+    c_gproto = collection("Ground cover prototypes (not rendered)", c_grass)
+    gmats = {k: [leaf_material("grass %s %s" % (k, m), rgb) for m, rgb in zip(GRASS["materials"], cols)]
+             for k, cols in GRASS["colors"].items()}
+    for vi, v in enumerate(GRASS["variants"]):                # collection order is the pick index
+        (v0, vn_), (t0, tn_) = v["verts"], v["tris"]
+        for pi_ in range(GRASS_POSES):
+            a_ = GRASS_BEND * pi_ / (GRASS_POSES - 1)
+            gme = bpy.data.meshes.new("grass %03d.%02d" % (vi, pi_))
+            gme.from_pydata([bent(q, v["h"], a_) for q in gv[v0:v0 + vn_].tolist()] if pi_ else gv[v0:v0 + vn_].tolist(),
+                            [], gt[t0:t0 + tn_].tolist())
+            for m in gmats[v["kind"]]:
+                gme.materials.append(m)
+            gme.polygons.foreach_set("material_index", gm_[t0:t0 + tn_].astype(np.int32))
+            o = bpy.data.objects.new("GProto %03d.%02d %s" % (vi, pi_, v["kind"]), gme)
+            c_gproto.objects.link(o)
+            o.hide_render = o.hide_viewport = True
+    c_gproto.hide_render = True
+    pts = bpy.data.meshes.new("points — ground cover")
+    pts.vertices.add(len(grows))
+    pts.vertices.foreach_set("co", np.ascontiguousarray(grows[:, 0:3]).ravel())
+    # a clump is drawn bending toward its own +x, so its x is turned downwind, give or take
+    toward = math.radians(270.0 - WIND["from_deg"]) if WIND else 0.0
+    for nm, vals in (("yaw", grows[:, 3] + toward), ("var", grows[:, 6]), ("phase", grows[:, 7])):
+        a = pts.attributes.new(nm, "FLOAT", "POINT")
+        a.data.foreach_set("value", np.ascontiguousarray(vals, dtype=np.float32))
+    a = pts.attributes.new("scl", "FLOAT_VECTOR", "POINT")
+    a.data.foreach_set("vector", np.ascontiguousarray(grows[:, [4, 4, 5]]).ravel())
+    o = bpy.data.objects.new("Ground cover (%d)" % len(grows), pts)
+    c_grass.objects.link(o)
+    md = o.modifiers.new("ground cover", "NODES")
+    md.node_group = grass_group("ground cover", c_gproto, WIND)
+    tag(o, {"source": GRASS.get("source", ""), "generated": True, "count": len(grows)})
+    tri_n = np.array([v["tris"][1] for v in GRASS["variants"]])
+    GRASS_COUNT = {"instances": len(grows), "triangles_drawn": int(tri_n[grows[:, 6].astype(int)].sum()),
+                   "reach_m": GRASS["params"]["reach_m"]}
+    print("ground cover:", json.dumps(GRASS_COUNT), flush=True)
+
+
 def set_eye(loc, slack=0.0):
     """Point every culled economy kind, and the banks' levels of detail, at the camera about to
     render. A moving camera passes the middle of its path and, as ``slack``, the path's radius:
@@ -3231,7 +3415,7 @@ result = {"status": "ok", "kit_version": KIT_VERSION, "blender": bpy.app.version
           "output": dict(OUTPUT, working_space=WORKING_SPACE) if EXR else OUTPUT,
           "frames": FRAMES, "fps": TIME["fps"] if FRAMES else None,
           "contact_sheet": _rel(sheet) if sheet else None, "scatter": SCATTER_COUNTS,
-          "economy": ECON_COUNTS,
+          "economy": ECON_COUNTS, "grass": GRASS_COUNT,
           "seconds": {"build": round(T_BUILT - T0, 1), "render": round(time.time() - T_BUILT, 1)}}
 result.update(DEVICE)
 with open(os.path.join(OUT, "result.json"), "w", encoding="utf-8") as _fh:

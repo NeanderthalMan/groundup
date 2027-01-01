@@ -226,7 +226,7 @@ def render_problems(spec):
     R, bad = render_rules(), []
     for check in (lambda: R["output_config"](spec.get("render") or {}), lambda: R["frame_config"](spec),
                   lambda: R["volume_config"](spec), lambda: R["fire_config"](spec),
-                  lambda: R["sky_config"](spec.get("world") or {})):
+                  lambda: R["sky_config"](spec.get("world") or {}), lambda: R["wind_config"](spec)):
         try:
             check()
         except ValueError as exc:

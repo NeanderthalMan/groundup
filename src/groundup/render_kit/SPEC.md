@@ -70,6 +70,27 @@ Two optional keys elsewhere in the spec shape this ground, and only with `near`:
 Relief down to the finest cell (0.1 m by default) is in the mesh. Finer grain, a few centimetres
 high at most, is bump shading. With `near` a camera sees from 5 cm; without it, from 1 m.
 
+## grass, wind
+
+Added in kit v8. Ground cover by the clump near the cameras, written by `site_grass.sow` after
+`site_ground.refine`. The script instances the clumps and never realises them.
+
+| Key | Meaning |
+|---|---|
+| `rows`, `count`, `stride` 8 | file of float32 `[e, n, z, yaw, width, height, variant, phase]`; yaw is a small turn either side of downwind |
+| `variants` | `[{"kind", "h", "verts": [first, count], "tris": [first, count]}]`, slices of the three files below |
+| `verts`, `tris`, `mats`, `materials` | files: float32 points of each clump upright, int32 corners, uint8 index into `materials` for each triangle |
+| `colors` | `{kind: [[r, g, b], ...]}`, linear, one for each of `materials` |
+| `params`, `sha256`, `source` | how it was made. Cover is full to `full_m` from the camera's path, thinner with wider blades beyond, and gone at `reach_m` |
+
+`wind` is `{"from_deg", "speed_ms", "gust", "seed"}`: the compass bearing it blows from, its mean
+speed (0 to 60 m/s), how gusty it is (0 to 1) and which gusts. Without it the grass stands still.
+Each clump is built in 12 poses, upright to fully bent. At every frame it takes the pose the wind
+there calls for. The gusts are six waves travelling downwind (`wind_waves` and `wind_at` in the
+script's render rules), so anything else that should bend can read the same wind.
+
+`result.json` reports `grass`: `{"instances", "triangles_drawn", "reach_m"}`.
+
 ## palette, metallic
 
 `palette`: `{"name": ["#rrggbb", roughness]}`, added to or replacing the built-in materials.
