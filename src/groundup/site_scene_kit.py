@@ -45,7 +45,11 @@ any host.  numpy is used only inside Blender, which ships its own.
               ``hide`` is a list of object-name prefixes left out of that camera's render
               only (a cutaway); ``eye_m``/``serves``/``why`` mark an eye-height camera and the
               scene it is placed for (see eye_fields below)
-    render    engine (EEVEE | CYCLES), samples, resolution, stamp, contact_sheet
+              ``keys`` (with ``interp``) moves the camera over render.frames; the sun takes
+              keys the same way
+    render    engine (EEVEE | CYCLES), samples, resolution, stamp, contact_sheet, output (PNG, or
+              a multilayer EXR with passes and Cryptomatte), frames, fps, motion_blur (kit v7;
+              render_problems below checks them)
     sea       false for an inland place: no sea plane at the period's datum (default true)
     params    {"set": {name: value}} — present only when a run overrode a declared parameter
               (--set / --params-json; see "declared scene parameters" below);
@@ -199,6 +203,40 @@ def archetypes():
     return _ARCH_NS["ARCHETYPES"]
 
 
+_RULES_NS = {}
+
+
+def render_rules():
+    """The render half's own rules for output, frames and keys (its pure-Python ``render rules``
+    section): output_config, frame_config, keyed_at, camera_fields, RENDER_PASSES and the rest."""
+    if not _RULES_NS:
+        with open(os.path.join(HERE, "site_scene_blender.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        a = src.index("# ── render rules (pure Python")
+        b = src.index("# ── end render rules")
+        ns = {"math": math}
+        exec(compile(src[a:b], "site_scene_blender.py#render-rules", "exec"), ns)
+        _RULES_NS.update(ns)
+    return _RULES_NS
+
+
+def render_problems(spec):
+    """What the render half would refuse (exit 2) in the spec's output, frames and keys."""
+    R, bad = render_rules(), []
+    for check in (lambda: R["output_config"](spec.get("render") or {}), lambda: R["frame_config"](spec)):
+        try:
+            check()
+        except ValueError as exc:
+            bad.append(str(exc))
+    return bad
+
+
+def camera_at(cam, frame):
+    """A spec camera's eye, target and lens (or ortho_scale) at ``frame``, keyed or not."""
+    R = render_rules()
+    return R["keyed_at"](cam, R["camera_fields"](cam), frame)
+
+
 def archetype_mesh(shape, params=None, w=10.0, d=8.0, h=6.0):
     """One archetype at footprint w × d and height h, in local metres: (verts, faces, slots)."""
     tv, faces, slots = archetypes()[shape](params or {})
@@ -292,7 +330,7 @@ SCATTER_LAYERS = ("trees", "reeds", "hulls", "clutter")
 # site_scene_blender.py refuses (exit 3) a spec that names any version but its own KIT_VERSION, so
 # the stamp is this one number and never a literal in a scene. site_scene_kit_selftest.py reads
 # the render half's KIT_VERSION and fails until this one follows a bump there.
-KIT_VERSION = 6
+KIT_VERSION = 7
 
 # kind: (layer, prototype shape, material, material2, params, width / height)
 SCATTER_KINDS = {

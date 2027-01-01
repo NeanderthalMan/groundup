@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Selftest for the site kit's render output: EXR, frame ranges, keyed cameras (kit v7).
+
+    python3 site_scene_render_selftest.py
+
+The rules (render.output, render.frames, keys) are checked in plain Python. Then, when Blender
+is found ($BLENDER), a small job is rendered on the CPU and the files are read back with the
+OpenImageIO that Blender ships: the EXR's passes, Cryptomatte layers and colour space, one
+numbered frame per frame, the same bytes from two runs and from a part of the range, and a plain
+PNG job that carries none of it. Without Blender that half prints a SKIP line.
+"""
+import array
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import site_scene_kit as K  # noqa: E402
+
+fails, ran = [], []
+# linear Rec.709 (D65) to ACEScg (AP1, D60, Bradford), the published matrix
+TO_AP1 = ((0.6131, 0.3395, 0.0474), (0.0702, 0.9164, 0.0135), (0.0206, 0.1096, 0.8698))
+
+
+def check(cond, msg):
+    ran.append(msg)
+    if not cond:
+        fails.append(msg)
+
+
+def refused(fn, *a):
+    try:
+        fn(*a)
+    except ValueError:
+        return True
+    return False
+
+
+def rule_checks():
+    R = K.render_rules()
+    out, tim = R["output_config"], R["frame_config"]
+    check(out({}) == {"format": "PNG"}, "no output block: PNG")
+    c = out({"output": {}})
+    check(c["format"] == "EXR" and c["depth"] == "half" and c["colorspace"] == "ACEScg"
+          and c["cryptomatte"] == ["object", "material", "asset"] and "normal" in c["passes"],
+          "an empty output block is a half-float ACEScg EXR with passes and Cryptomatte")
+    for bad in ({"format": "TIFF"}, {"passes": ["nope"]}, {"passes": "depth"}, {"depth": "8"},
+                {"colorspace": "sRGB"}, {"cryptomatte": ["objects"]}, {"typo": 1},
+                {"format": "PNG", "passes": ["depth"]}, {"preview": "yes"}):
+        check(refused(out, {"output": bad}), "output refuses %s" % bad)
+    check(refused(out, {"output": {"passes": ["vector"]}, "motion_blur": True}),
+          "a vector pass and motion blur together are refused")
+
+    cam = {"name": "c", "eye": [0, 0, 2], "target": [0, 10, 2], "lens": 35}
+    spec = {"cameras": [cam], "sun": {"azimuth_deg": 90, "elevation_deg": 30}}
+    check(tim(spec) == {"frames": None, "fps": 24, "shutter": None}, "a still job has no frames")
+    for bad in ({"frames": [5, 1]}, {"frames": [1]}, {"frames": [1.0, 2]}, {"frames": [1, 4], "fps": 0},
+                {"frames": [1, 4], "motion_blur": {"shutter": 2}}, {"motion_blur": True}):
+        check(refused(tim, dict(spec, render=bad)), "frames refuse %s" % bad)
+    for keys in ([], [{"eye": [0, 0, 0]}], [{"frame": 4}, {"frame": 4}], [{"frame": 1, "zoom": 2}],
+                 [{"frame": 1, "eye": [0, 0]}], [{"frame": 1, "eye": 3}], [{"frame": 1, "lens": "35"}]):
+        check(K.render_problems(dict(spec, cameras=[dict(cam, keys=keys)])) != [],
+              "keys refuse %s" % keys)
+    check(R["frames_arg"]("3-5", [1, 9]) == [3, 5] and R["frames_arg"]("4", [1, 9]) == [4, 4],
+          "--frames reads a-b and a")
+    check(all(refused(R["frames_arg"], t, [1, 9]) for t in ("0-3", "5-3", "8-10", "x"))
+          and refused(R["frames_arg"], "1-2", None), "--frames stays inside the job's range")
+
+    mv = dict(cam, keys=[{"frame": 0}, {"frame": 10, "eye": [10, 0, 2]}, {"frame": 20, "eye": [20, 0, 2], "lens": 50}])
+    lin = dict(mv, interp="linear")
+    check(K.camera_at(cam, 7) == {"eye": [0, 0, 2], "target": [0, 10, 2], "lens": 35}, "an unkeyed camera stands")
+    check(abs(K.camera_at(lin, 5)["eye"][0] - 5) < 1e-9 and abs(K.camera_at(lin, 15)["lens"] - 42.5) < 1e-9,
+          "linear joins the keys, and a key left out keeps the camera's own value")
+    check(K.camera_at(dict(mv, interp="hold"), 9)["eye"][0] == 0, "hold steps")
+    xs = [K.camera_at(mv, f)["eye"][0] for f in range(-2, 24)]
+    check(xs[:3] == [0, 0, 0] and xs[-1] == 20 and abs(xs[12] - 10) < 1e-9 and xs == sorted(xs),
+          "smooth passes through its keys and holds outside them")
+    check(xs[3] < 0.5 and abs((xs[13] - xs[12]) - (xs[12] - xs[11])) < 0.05,
+          "smooth starts from rest and keeps its speed through a middle key")
+
+
+def write_job(d, show_m=33, **render):
+    """A 200 m field, a red block, a row of posts cut by distance, a dolly and a fixed camera. At
+    33 m the far posts are out of reach of the dolly's first frame but inside its path's."""
+    n = 11
+    with open(os.path.join(d, "h.f32"), "wb") as fh:
+        array.array("f", [0.0] * (n * n)).tofile(fh)
+    with open(os.path.join(d, "z.u8"), "wb") as fh:
+        fh.write(bytes(n * n))
+    with open(os.path.join(d, "posts.f32"), "wb") as fh:
+        array.array("f", [v for i in range(6) for v in (-15.0 + 6 * i, 12.0, 0, .6, .6, 3, 0, 0)]).tofile(fh)
+    with open(os.path.join(d, "kinds.u8"), "wb") as fh:
+        fh.write(bytes(6))
+    spec = {
+        "kit": {"version": K.KIT_VERSION}, "meta": {"place": "t", "commit": "t", "rebuild": "", "frame": ""},
+        "sea": False, "palette": {"brick": ["#c03020", 0.9], "pale": ["#d0c8b0", 0.9]},
+        "terrain": {"nu": n, "nv": n, "u0": -100.0, "v0": -100.0, "step": 20.0, "u_axis_en": [1, 0],
+                    "v_axis_en": [0, 1], "heights": "h.f32", "zones": "z.u8", "source": "test"},
+        "polys": [{"ring": [[-4, 20], [4, 20], [4, 28], [-4, 28]], "base": 0.0, "height": 8.0,
+                   "material": "brick", "props": {"name": "Block"}}],
+        "economy": {"source": "test", "instances": {
+            "rows": "posts.f32", "kinds_file": "kinds.u8", "stride": 8, "count": 6,
+            "kinds": [{"name": "stake", "layer": "life", "shape": "post", "material": "pale", "show_m": show_m}]}},
+        "sun": {"azimuth_deg": 200, "elevation_deg": 40},
+        "cameras": [{"name": "dolly", "eye": [-6, -20, 4], "target": [0, 24, 3], "lens": 28, "interp": "linear",
+                     "keys": [{"frame": 1}, {"frame": 3, "eye": [6, -20, 4]}]},
+                    {"name": "fixed", "eye": [0, -20, 4], "target": [0, 24, 3], "lens": 28}],
+        "render": dict({"engine": "CYCLES", "samples": 4, "resolution": [64, 36]}, **render)}
+    with open(os.path.join(d, "spec.json"), "w") as fh:
+        json.dump(spec, fh)
+
+
+READER = r'''
+import json, sys
+import OpenImageIO as oiio
+out = {}
+for p in sys.argv[sys.argv.index("--") + 1:]:
+    i, n, ch, meta, px = oiio.ImageInput.open(p), 0, {}, {}, {}
+    while i.seek_subimage(n, 0):
+        sp = i.spec()
+        fm = sp.channelformats or [sp.format] * sp.nchannels
+        a = i.read_image("float")
+        for k, name in enumerate(sp.channelnames):
+            ch[name] = str(fm[k])
+            px[name] = [float(a[y, x, k]) for y, x in ((18, 32), (33, 5), (2, 2))]
+        meta.update({e.name: str(e.value) for e in sp.extra_attribs})
+        n += 1
+    out[p] = {"channels": ch, "meta": meta, "px": px}
+print("READ " + json.dumps(out))
+'''
+
+
+def sha(p):
+    with open(p, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def blender_checks(exe):
+    def run(job, out, *args):
+        p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P",
+                            os.path.join(HERE, "site_scene_blender.py"), "--", job, "--out", out] + list(args),
+                           capture_output=True, text=True, errors="replace",
+                           env={k: v for k, v in os.environ.items() if k != "SITE_SCENE_ENGINE"})
+        res = os.path.join(out, "result.json")
+        if p.returncode or not os.path.exists(res):
+            return p.returncode, None, p.stdout[-1500:] + p.stderr[-1500:]
+        with open(res) as fh:
+            return 0, json.load(fh), ""
+
+    def read(*paths):
+        rd = os.path.join(tmp, "reader.py")
+        with open(rd, "w") as fh:
+            fh.write(READER)
+        p = subprocess.run([exe, "-b", "--factory-startup", "-P", rd, "--"] + list(paths),
+                           capture_output=True, text=True, errors="replace")
+        got = [ln for ln in p.stdout.splitlines() if ln.startswith("READ ")]
+        return [json.loads(got[0][5:])[q] for q in paths] if got else None
+
+    with tempfile.TemporaryDirectory() as tmp:
+        def job(name, **render):
+            d = os.path.join(tmp, name)
+            os.makedirs(d)
+            write_job(d, **render)
+            return d
+
+        # a still EXR, and the same picture kept in linear Rec.709 to check the colours against
+        rc, r, log = run(job("exr", stamp=True, output={"preview": True}), os.path.join(tmp, "o1"), "--cameras", "fixed")
+        check(rc == 0, "the EXR job renders: exit %s %s" % (rc, log))
+        rc2, r2, log = run(job("lin", output={"colorspace": "Linear Rec.709"}), os.path.join(tmp, "o2"),
+                           "--cameras", "fixed")
+        check(rc2 == 0, "the Rec.709 EXR job renders: exit %s %s" % (rc2, log))
+        if r and r2:
+            check(r["renders"] == ["render_fixed.exr"] and r["previews"] == ["render_fixed.png"]
+                  and r["output"]["colorspace"] == "ACEScg" and r["frames"] is None,
+                  "result.json lists the EXR, its preview and its colour space: %s" % r)
+            check(os.path.exists(os.path.join(tmp, "o1", "render_fixed.png")), "the preview PNG is written")
+            got = read(os.path.join(tmp, "o1", "render_fixed.exr"), os.path.join(tmp, "o2", "render_fixed.exr"))
+            check(got is not None, "OpenImageIO reads the EXRs")
+            if got:
+                exr_checks(r, *got)
+
+        # frames: numbered files, the same bytes twice, and a part that matches the whole
+        seq = job("seq", frames=[1, 3], fps=24, motion_blur={"shutter": 0.5})
+        rc, r, log = run(seq, os.path.join(tmp, "s1"))
+        check(rc == 0, "the frame range renders: exit %s %s" % (rc, log))
+        rc2, r2, _ = run(seq, os.path.join(tmp, "s2"), "--frames", "2-3")
+        if r and r2:
+            names = ["render_%s.%04d.png" % (c, f) for c in ("dolly", "fixed") for f in (1, 2, 3)]
+            check(r["renders"] == names and r["frames"] == [1, 3], "one numbered frame per camera: %s" % r["renders"])
+            check(r2["renders"] == [n for n in names if "0001" not in n], "--frames renders its part only")
+            check(all(sha(os.path.join(tmp, "s1", n)) == sha(os.path.join(tmp, "s2", n)) for n in r2["renders"]),
+                  "a part of the range has the same bytes as the whole")
+            check(len({sha(os.path.join(tmp, "s1", n)) for n in names[:3]}) == 3, "the dolly moves")
+            far = job("far", show_m=1000, frames=[1, 3], motion_blur={"shutter": 0.5})
+            run(far, os.path.join(tmp, "f"), "--cameras", "dolly", "--frames", "1")
+            check(sha(os.path.join(tmp, "f", names[0])) == sha(os.path.join(tmp, "s1", names[0])),
+                  "what any frame of a move can see is there from its first frame")
+        seq = job("seqx", frames=[1, 2], output={"passes": ["depth"]})
+        a, b = [run(seq, os.path.join(tmp, o), "--cameras", "dolly")[1] for o in ("x1", "x2")]
+        check(bool(a and b) and a["renders"] == ["render_dolly.0001.exr", "render_dolly.0002.exr"]
+              and all(sha(os.path.join(tmp, "x1", n)) == sha(os.path.join(tmp, "x2", n)) for n in a["renders"]),
+              "an EXR sequence writes the same bytes twice")
+
+        # a job that asks for none of it, and the refusals
+        rc, r, log = run(job("png"), os.path.join(tmp, "p"))
+        check(rc == 0 and r["renders"] == ["render_dolly.png", "render_fixed.png"] and r["previews"] == []
+              and r["output"] == {"format": "PNG"}, "a plain job still writes one PNG per camera: %s %s" % (r, log))
+        bad = job("bad", output={"passes": ["nope"]})
+        check(run(bad, os.path.join(tmp, "b"))[0] == 2, "an unknown pass exits 2")
+        check(run(seq, os.path.join(tmp, "b"), "--engine", "EEVEE")[0] == 2, "an EXR from EEVEE exits 2")
+        check(run(seq, os.path.join(tmp, "b"), "--frames", "2-9")[0] == 2, "--frames past the range exits 2")
+
+
+def exr_checks(result, aces, lin):
+    ch, meta = aces["channels"], aces["meta"]
+
+    def chan(*names):       # 4.2 writes DiffCol, 5.x "Diffuse Color"; both end in the channel letter
+        return next((c for c in ch if any(c.endswith("." + n) for n in names)), None)
+    want = {"combined": ("Combined.R",), "depth": ("Depth.Z",), "normal": ("Normal.X",),
+            "position": ("Position.X",), "mist": ("Mist.Z",), "emission": ("Emit.R", "Emission.R"),
+            "diffuse direct": ("DiffDir.R", "Diffuse Direct.R"), "diffuse indirect": ("DiffInd.R", "Diffuse Indirect.R"),
+            "diffuse colour": ("DiffCol.R", "Diffuse Color.R"), "glossy direct": ("GlossDir.R", "Glossy Direct.R"),
+            "glossy indirect": ("GlossInd.R", "Glossy Indirect.R"), "glossy colour": ("GlossCol.R", "Glossy Color.R")}
+    for what, names in want.items():
+        check(chan(*names), "the EXR has the %s pass: %s" % (what, sorted(ch)))
+    for layer in ("CryptoObject", "CryptoMaterial", "CryptoAsset"):
+        check(all(chan("%s%02d.%s" % (layer, i, c)) for i in range(3) for c in "rgba"),
+              "the EXR has the three %s layers" % layer)
+    names = {meta[k].split(".")[-1]: json.loads(meta[k[:-4] + "manifest"])
+             for k in meta if k.startswith("cryptomatte/") and k.endswith("/name")}
+    check("Block" in names.get("CryptoObject", {}) and "brick" in names.get("CryptoMaterial", {}),
+          "the Cryptomatte manifests name the scene's objects and materials: %s" % names)
+    check(ch[chan("Combined.R")] == "half" and ch[chan("Depth.Z")] == "float"
+          and ch[chan("CryptoObject00.r")] == "float", "colour is half float, data and mattes full float")
+    check("lin_ap1" in meta.get("colorInteropID", "lin_ap1"), "the header names ACEScg where Blender writes one")
+    check(result["output"]["working_space"] == ("ACEScg" if result["blender"] >= "5" else "Linear Rec.709"),
+          "the working space is reported: %s" % result["output"])
+    # a corner of plain sky: a stamped job (aces) must match the unstamped one (lin)
+    sky, was = [[e["px"][next(c for c in ch if c.endswith("Combined." + k))][2] for k in "RGB"] for e in (aces, lin)]
+    want_sky = [sum(m * v for m, v in zip(row, was)) for row in TO_AP1]
+    check(all(abs(x - y) < 0.01 for x, y in zip(sky, want_sky)),
+          "the camera's name is not burned into the EXR: %s, want %s" % (sky, want_sky))
+    # the surface colour of the block (a material) and the ground (a mesh colour), through the matrix
+    for i, what in ((0, "block"), (1, "ground")):
+        dc = [next(c for c in ch if c.endswith("." + k) and ("DiffCol" in c or "Diffuse Color" in c)) for k in "RGB"]
+        a, b = [aces["px"][c][i] for c in dc], [lin["px"][c][i] for c in dc]
+        w = [sum(m * v for m, v in zip(row, b)) for row in TO_AP1]
+        check(max(b) > 0.05 and all(abs(x - y) < 0.004 for x, y in zip(a, w)),
+              "the %s is in ACEScg: %s, want %s" % (what, a, w))
+
+
+def main():
+    rule_checks()
+    exe = K.find_blender()
+    if exe:
+        blender_checks(exe)
+    else:
+        print("SKIP the rendered half: no Blender (set $BLENDER)")
+    for m in fails:
+        print("FAIL", m[:1800])
+    print("%d checks, %d failed" % (len(ran), len(fails)))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
