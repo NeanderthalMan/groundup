@@ -1372,6 +1372,7 @@ def hexc(h, a=1.0):
 # verdigris, kelp brown, cedar amber, and no blue except the water. Dwelling fill is paler and
 # flatter than any named material, so generated massing never competes with named buildings.
 PALETTE = {
+    "river": ("#3d4a3c", 0.06),
     "white_stone": ("#e9e3d6", 0.7), "basalt": ("#2b2a2a", 0.6), "iron_red": ("#8e3b26", 0.7),
     "grey_block": ("#8d8a84", 0.8), "living_rock": ("#77736c", 0.85), "seawall": ("#7c7972", 0.8),
     "orichalcum": ("#c98a62", 0.3), "bronze": ("#5e8a72", 0.45), "kelp": ("#3a3424", 0.9),
@@ -1867,6 +1868,92 @@ if spec.get("sea", True):
         c.objects.unlink(sea)
     link(sea, c_ground, None)
     sea.data.materials.append(wm)
+
+
+# ── rivers (kit v8): a surface down each line, its ripples running with the water ─────────
+def river_material(colour, rough):
+    mt = bpy.data.materials.new("river")
+    mt.use_nodes = True
+    n_, l_ = mt.node_tree.nodes, mt.node_tree.links
+    b_ = n_["Principled BSDF"]
+    b_.inputs["Base Color"].default_value, b_.inputs["Roughness"].default_value = hexc(colour), rough
+    at = n_.new("ShaderNodeAttribute")
+    at.attribute_name = "flow"                                # metres downstream (less the distance run), across, depth
+    sep = n_.new("ShaderNodeSeparateXYZ")
+    l_.new(at.outputs["Vector"], sep.inputs["Vector"])
+    run = n_.new("ShaderNodeMath")
+    run.operation, run.name = "SUBTRACT", "run"
+    run.inputs[1].default_value = 0.0
+    l_.new(sep.outputs["X"], run.inputs[0])
+    tall = None
+    for along, across, weight in ((0.55, 2.4, 0.030), (2.2, 6.5, 0.008)):   # cells a metre: drawn out downstream
+        xyz, t_, m_ = n_.new("ShaderNodeCombineXYZ"), n_.new("ShaderNodeTexNoise"), n_.new("ShaderNodeMath")
+        for sock, src, k in (("X", run.outputs["Value"], along), ("Y", sep.outputs["Y"], across)):
+            s_ = n_.new("ShaderNodeMath")
+            s_.operation = "MULTIPLY"
+            s_.inputs[1].default_value = k
+            l_.new(src, s_.inputs[0])
+            l_.new(s_.outputs["Value"], xyz.inputs[sock])
+        t_.inputs["Scale"].default_value, t_.inputs["Detail"].default_value = 1.0, 3.0
+        l_.new(xyz.outputs["Vector"], t_.inputs["Vector"])
+        m_.operation = "MULTIPLY_ADD"
+        m_.inputs[1].default_value = weight
+        l_.new(t_.outputs["Fac"], m_.inputs[0])
+        if tall is not None:
+            l_.new(tall, m_.inputs[2])
+        else:
+            m_.inputs[2].default_value = 0.0
+        tall = m_.outputs["Value"]
+    bump = n_.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = 1.0
+    l_.new(tall, bump.inputs["Height"])
+    l_.new(bump.outputs["Normal"], b_.inputs["Normal"])
+    # shallow water shows its bed: clear at the margin, near opaque by half a metre
+    clear = n_.new("ShaderNodeMapRange")
+    clear.inputs["From Max"].default_value = 0.5
+    clear.inputs["To Min"].default_value, clear.inputs["To Max"].default_value = 0.25, 0.9
+    l_.new(sep.outputs["Z"], clear.inputs["Value"])
+    l_.new(clear.outputs["Result"], b_.inputs["Alpha"])
+    return mt, run
+
+
+for rv in spec.get("rivers", []):
+    if "rows" not in rv:
+        die(2, "river %s has no surface yet; run site_ground.refine on the job" % rv.get("name"))
+    if len(rv["rows"]) < 2:
+        continue                                          # out of reach of every camera
+    R_ = np.array(rv["rows"], np.float64)
+    de, dn = np.gradient(R_[:, 0]), np.gradient(R_[:, 1])
+    size = np.maximum(np.hypot(de, dn), 1e-9)
+    across = np.linspace(-1.0, 1.0, 9)
+    half = R_[:, 3:4] * 1.02 + 0.03                       # a little under the bank, so no gap shows
+    px = R_[:, 0:1] - (dn / size)[:, None] * across * half
+    py = R_[:, 1:2] + (de / size)[:, None] * across * half
+    V_ = np.stack([px, py, np.repeat(R_[:, 2:3], 9, 1)], -1).reshape(-1, 3)
+    k_ = (np.arange(len(R_) - 1)[:, None] * 9 + np.arange(8)).ravel()
+    rme = bpy.data.meshes.new(rv["name"])
+    rme.from_pydata(V_.tolist(), [], np.stack([k_, k_ + 9, k_ + 10, k_ + 1], 1)[:, ::-1].tolist())
+    if len(rme.polygons) and rme.polygons[0].normal.z < 0:
+        rme.flip_normals()
+    fl = rme.attributes.new("flow", "FLOAT_VECTOR", "POINT")
+    deep = 0.35 * np.sqrt(R_[:, 3:4]) * (1 - across ** 2)
+    fl.data.foreach_set("vector", np.stack([np.repeat(R_[:, 4:5], 9, 1), across * R_[:, 3:4], deep], -1).astype(np.float32).ravel())
+    rme.shade_smooth()
+    rm, run_ = river_material(*PALETTE["river"])
+    ro = link(bpy.data.objects.new(rv["name"], rme), c_ground, rm)
+    tag(ro, {"source": rv.get("source", "declared in the job's rivers"), "generated": True})
+    if TIME["frames"]:
+        fall = max(0.0, (R_[0, 2] - R_[-1, 2]) / max(R_[-1, 4] - R_[0, 4], 1e-6))
+        speed = rv.get("speed_ms", min(2.5, 0.3 + 8.0 * math.sqrt(fall)))
+        for f in (TIME["frames"][0] - 1, TIME["frames"][1] + 1):
+            run_.inputs[1].default_value = speed * f / float(TIME["fps"])
+            run_.inputs[1].keyframe_insert("default_value", frame=f)
+        ad = rm.node_tree.animation_data
+        cs_ = ad.action.fcurves if hasattr(ad.action, "fcurves") else [
+            fc for layer in ad.action.layers for strip in layer.strips for fc in strip.channelbag(ad.action_slot).fcurves]
+        for fc in cs_:
+            for kp in fc.keyframe_points:
+                kp.interpolation = "LINEAR"
 
 
 # ── sweeps (walls, moles, quays, ribbons) ──────────────────────────────────────────────
@@ -2419,7 +2506,7 @@ if EC:
     c_tracks = collection("Economy: tracks", c_econ)
     for ti, t in enumerate(EC.get("tracks", [])):
         for ri, rb in enumerate(t.get("ribbons", [])):
-            if len(rb["rows"]) < 2:
+            if len(rb["rows"]) < 2 or (NEAR and t.get("worn")):   # a worn track is trodden into the near ground
                 continue
             o = sweep_mesh("Track %d.%d — %s" % (ti, ri, t["name"]), rb["rows"])
             link(o, c_tracks, wm if rb["material"] == "water" else mat(rb["material"]))

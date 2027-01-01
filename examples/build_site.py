@@ -183,15 +183,28 @@ def build(name, out_root, render=False, sheets=True, log=print, overrides=(), ne
         # stand a third of the way down the longest daily path to water, looking along it
         g = max(EF.guides(fauna, step, x0, y0)["paths"], key=lambda p: p["length_m"])["points"]
         at, to = g[len(g) // 3], g[min(len(g) - 1, len(g) // 3 + max(2, int(120 / step)))]
+        herd = GR.herd_paths(EF.guides(fauna, step, x0, y0))
+        spec["rivers"] = GR.trace_rivers(er, x0, y0, step, sea_level=0.0 if site["sea"] else None)
         cam = {"name": "ground", "eye": [at[0], at[1], ground(*at[:2]) + 1.7],
                "target": [to[0], to[1], ground(*to[:2]) + 1.0], "lens": 28, "eye_m": 1.7}
         cameras.append(cam)
-        there = GR.Ground(sc, spec, GR.fields_of(er, res, x0, y0, step), notes).eval(*(X.np.array([c]) for c in at[:2]))[0]
-        cam["eye"][2] = float(there[0]) + 1.7                # over the refined ground, not the grid's
-        gr = GR.refine(sc, spec, GR.fields_of(er, res, x0, y0, step), notes)
+        eyes = [cam]
+        if spec["rivers"]:                                   # and one on the longest stream's bank, looking up it
+            r = max(spec["rivers"], key=lambda r: len(r["points"]))["points"]
+            k = 2 * len(r) // 3
+            (e, n, w), (e1, n1, _) = r[k], r[max(0, k - 4)]
+            s = X.np.hypot(e1 - e, n1 - n)
+            off = w / 2 + 1.5
+            eyes.append({"name": "stream", "eye": [float(e - (n1 - n) / s * off), float(n + (e1 - e) / s * off), ground(e, n) + 1.7],
+                         "target": [e1, n1, ground(e1, n1)], "lens": 28, "eye_m": 1.7})
+            cameras.append(eyes[1])
+        fine = GR.Ground(sc, spec, GR.fields_of(er, res, x0, y0, step), notes, paths=herd)
+        for c in eyes:                                       # over the refined ground, not the grid's
+            c["eye"][2] = float(fine.eval(*(X.np.array([x]) for x in c["eye"][:2]))[0][0]) + 1.7
+        gr = GR.refine(sc, spec, GR.fields_of(er, res, x0, y0, step), notes, paths=herd)
         n = spec["terrain"]["near"]
-        log("[site] %s ground: %d cells, finest %.2f m, the eye %.2f m up; sha %s" % (
-            name, n["counts"]["cells"], gr.p["finest_m"], n["cameras"]["ground"], n["sha256"]["verts"][:12]))
+        log("[site] %s ground: %d cells, finest %.2f m, eyes %s m up; sha %s" % (
+            name, n["counts"]["cells"], gr.p["finest_m"], n["cameras"], n["sha256"]["verts"][:12]))
     K.resolve_sun(spec, ctx)                                 # a dated sun takes the site's latitude and orbit
     with open(os.path.join(sc, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=1, sort_keys=True)

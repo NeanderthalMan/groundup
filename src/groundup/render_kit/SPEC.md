@@ -58,6 +58,15 @@ a cell beside a smaller one has that one's corner in its outline.
 | `materials` | optional `{layer: key}`: paint a layer with a `pbr` or `palette` material instead of the built-in look |
 | `params`, `counts`, `moved`, `cameras`, `sha256`, `source` | how it was made: the finest cell and its share of the distance, how many scattered things were moved onto it, and each camera's least height over it |
 
+Two optional keys elsewhere in the spec shape this ground, and only with `near`:
+
+- An economy track with `"worn": true` is trodden into the ground. Its ribbons are not drawn.
+- `rivers`: `[{"name", "points": [[e, n, width_m], ...], "speed_ms"?, "source"?, "rows"}]`, points in
+  order downstream. `site_ground.refine` cuts the bed and banks and adds `rows`, the water surface,
+  `[e, n, z, half_width, metres downstream]`, which never rises. It is empty for a river more than
+  700 m from every camera. Ripples run downstream at `speed_ms`, or at a speed set by the fall. The
+  water is the palette's `river`.
+
 Relief down to the finest cell (0.1 m by default) is in the mesh. Finer grain, a few centimetres
 high at most, is bump shading. With `near` a camera sees from 5 cm; without it, from 1 m.
 

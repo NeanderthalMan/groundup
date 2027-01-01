@@ -460,7 +460,7 @@ class Exporter:
             sea = key == "sea"
             m = put_material(self.stage, self.child("/World/Materials", key), linear(colour),
                              0.22 if sea else float(rough), self.metallic.get(key, 0.0),
-                             0.88 if sea else self.alpha.get(key, 1.0))
+                             0.88 if sea else self.alpha.get(key, 0.8 if key == "river" else 1.0))
             pbr, stone = self.spec.get("pbr", {}).get(key), self.spec.get("stone", {}).get(key)
             note(m.GetPrim(), pbr or {}, name=key, blender_pbr=pbr, blender_stone=stone)
             self.mats[key] = m
@@ -552,6 +552,18 @@ class Exporter:
                 api.CreatePrimvar("ground_" + name, Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.vertex).Set(
                     Vt.FloatArray([b / 255.0 for b in W[k::len(names)]]))
             note(t.GetPrim(), T, T.get("dem"), dem=T.get("dem"), generated=True, name="Terrain", near_source=near.get("source"))
+        for rv in self.spec.get("rivers", []):
+            R = rv.get("rows") or []
+            if len(R) < 2:
+                continue
+            top = []
+            for k, (e, n, z, half, _) in enumerate(R):
+                a, b = R[max(k - 1, 0)], R[min(k + 1, len(R) - 1)]
+                de, dn = b[0] - a[0], b[1] - a[1]
+                s = (half * 1.02 + 0.03) / (math.hypot(de, dn) or 1.0)
+                top += [(e - dn * s, n + de * s, z), (e + dn * s, n - de * s, z)]
+            self.mesh(ground, rv["name"], (top, [(2 * k, 2 * k + 1, 2 * k + 3, 2 * k + 2) for k in range(len(R) - 1)]),
+                      [self.mat("river")], rv, generated=True)
         if self.spec.get("sea", True):
             r = 1.1 * (max(abs(p[0]) for p in pts) + 2000)
             self.mesh(ground, self.spec["meta"].get("sea_name", "Sea"),
@@ -805,7 +817,8 @@ class Exporter:
         E = self.spec.get("economy")
         if not E:
             return
-        tracks = [(t, r) for t in E.get("tracks", []) for r in t.get("ribbons", []) if len(r["rows"]) > 1]
+        tracks = [(t, r) for t in E.get("tracks", []) for r in t.get("ribbons", [])
+                  if len(r["rows"]) > 1 and not (t.get("worn") and self.spec["terrain"].get("near"))]
         inst = E.get("instances") or {}
         if not (tracks or inst.get("count")):
             return

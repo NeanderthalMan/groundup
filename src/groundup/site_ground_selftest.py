@@ -155,6 +155,51 @@ def main():
             except ValueError:
                 pass
 
+        # wear: a worn track and a herd's path are lower, barer ground; the wear override adds more
+        d = os.path.join(tmp, "w")
+        spec = job(d)
+        plain = G.Ground(d, copy.deepcopy(spec), masks())
+        spec["economy"] = {"tracks": [{"name": "lane", "mode": "foot", "worn": True, "ribbons": [
+            {"material": "timber", "rows": [[x, -6, x, -3, 30, 20] for x in range(-20, 41, 10)]}]}]}
+        herd = G.herd_paths({"paths": [{"points": [[-20, 10, 0], [0, 10, 0], [30, 10, 0]], "traffic": [8, 2]},
+                                       {"points": [[-20, 10, 0], [0, 10, 0]], "traffic": [8]}]})
+        check(len(herd) == 2 and herd[0]["strength"] > herd[1]["strength"], "shared stretches are laid once: %s" % herd)
+        g = G.Ground(d, spec, masks(), paths=herd)
+
+        def over(gr, n_, a=-15, b=-2):
+            return gr.eval(*gr.uv(np.linspace(a, b, 60), np.full(60, float(n_))))
+        for n_ in (-4.5, 10):
+            z, L, _ = over(g, n_)
+            z0, L0, _ = over(plain, n_)
+            check((z0 - z).mean() > 0.05 and L["wear"].mean() > 0.7 and L["grass"].mean() < 0.1, "trodden ground at %s: %s" % (n_, L["wear"].mean()))
+        check(np.allclose(over(g, 25)[0], over(plain, 25)[0]), "and the ground beside it is as it was")
+        damp = masks()
+        damp["arrays"]["wetness"][:] = 14.0
+        check(over(G.Ground(d, spec, damp, paths=herd), 10)[1]["wet"].mean() > 0.6, "a path over damp ground is mud")
+
+        # rivers: the surface only falls, the bed lies under it, the mesh stays whole, the channel is clear
+        spec["rivers"] = [{"name": "brook", "points": [[-110, -40, 4], [0, -42, 5], [110, -30, 6]]}]
+        g = G.refine(d, spec, masks(), paths=herd, finest_m=0.2)
+        R = np.array(spec["rivers"][0]["rows"])
+        check(len(R) > 50 and (np.diff(R[:, 2]) <= 0).all() and (np.diff(R[:, 4]) > 0).all(), "the river only falls")
+        bed = g.eval(*g.uv(R[:, 0], R[:, 1]))[0]
+        check((bed < R[:, 2] - 0.2).all(), "its bed lies under it")
+        dn = np.gradient(R[:, :2], axis=0)
+        dn /= np.hypot(*dn.T)[:, None]
+        for s in (-1, 1):
+            e, n_ = R[:, 0] - s * dn[:, 1] * (R[:, 3] + 0.5), R[:, 1] + s * dn[:, 0] * (R[:, 3] + 0.5)
+            check((g.eval(*g.uv(e, n_))[0] > R[:, 2] - 0.02)[5:-5].all(), "its banks hold it")
+        watertight(g.mesh(), lambda e, n_: min(abs(abs(c) - 160) for c in g.uv(e, n_)) < 1e-2)
+        S_ = np.fromfile(os.path.join(d, "s.f32"), "<f4").reshape(-1, 8).astype(float)
+        foot, _ = g.near_lines(g.rivers, *g.uv(S_[:, 0], S_[:, 1]), 5.0)
+        cleared = spec["terrain"]["near"]["cleared"]
+        check(cleared > 0 and foot.min() >= 0.3 and len(S_) == spec["scatter"]["count"] == 200 - cleared
+              == os.path.getsize(os.path.join(d, "sk.u8")), "nothing grows in the channel: %s cleared" % cleared)
+        y = np.arange(40)[:, None] * np.ones(40)
+        area = np.where(np.arange(40) == 20, 1e6 + y * 1e5, 900.0)
+        got = G.trace_rivers({"z": 100 - y, "area": area}, 0.0, 0.0, 10.0)
+        check(len(got) == 1 and len(got[0]["points"]) == 40 and got[0]["points"][0] == [200.0, 0.0, 2.5], "a channel is traced downstream")
+
         with open(os.path.join(d, "spec.json"), "w") as fh:
             json.dump(spec, fh)
         import site_scene_usd as X
@@ -164,8 +209,10 @@ def main():
             st = X.Usd.Stage.Open(X.export(d)["stage"])
             t = X.UsdGeom.Mesh(st.GetPrimAtPath("/World/Ground/Terrain"))
             wet = X.UsdGeom.PrimvarsAPI(t).GetPrimvar("ground_wet").Get()
-            check(len(t.GetPointsAttr().Get()) == near["counts"]["verts"] == len(wet) and 0.9 < max(wet) <= 1.0,
+            check(len(t.GetPointsAttr().Get()) == spec["terrain"]["near"]["counts"]["verts"] == len(wet) and 0.9 < max(wet) <= 1.0,
                   "the stage carries the refined mesh and its materials")
+            check(st.GetPrimAtPath("/World/Ground/brook") and not st.GetPrimAtPath("/World/Economy/Tracks/lane"),
+                  "the stage has the river, and no ribbon for a worn track")
         exe = K.find_blender()
         if not exe:
             print("SKIP the rendered half: no Blender (set $BLENDER)")
