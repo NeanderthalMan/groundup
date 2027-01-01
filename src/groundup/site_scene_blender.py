@@ -1635,10 +1635,91 @@ def principled(name, color, rough, metal=0.0):
 # nothing stretches with an object's scale), toned lighter or darker than the base colour by
 # ``vary``, with darker joints ``joint`` metres wide and a bump that sinks them. A spec without
 # the key builds every material as before.
+#
+# ``"pattern": "coursed"`` lays squared blocks in level courses instead (the Voronoi default is
+# irregular rubble or polygonal stone): ``course`` is a course's height in metres (default 0.3),
+# ``block`` a block's length (default 0.6), ``joint`` the mortar's width in metres (default 0.02),
+# and every second course is shifted half a block. ``vary``, ``mortar`` and ``bump`` mean what
+# they do for Voronoi stone; ``scale`` is ignored. The pattern is read from world position, so a
+# wall, a footing and a pier share one coursing. Any other ``pattern`` (or none) is the Voronoi.
 STONE = spec.get("stone", {})
 
 
+def coursed_stone_material(key, color, rough, cfg):
+    m = principled(key, color, rough)
+    nt = m.node_tree
+    b = nt.nodes["Principled BSDF"]
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    c, vary = hexc(color), cfg.get("vary", 0.22)
+    # The brick texture is two-dimensional (it reads its vector's x and y), so it is box-projected:
+    # one brick per world plane, and the face's dominant normal axis picks which one a point shows.
+    # A wall lays its courses along the wall and up its height whatever way it faces.
+    mo = cfg.get("mortar", 0.55)
+
+    def plane(axes):
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(geo.outputs["Position"], sep.inputs["Vector"])
+        comb = nt.nodes.new("ShaderNodeCombineXYZ")
+        nt.links.new(sep.outputs[axes[0]], comb.inputs["X"])
+        nt.links.new(sep.outputs[axes[1]], comb.inputs["Y"])
+        brick = nt.nodes.new("ShaderNodeTexBrick")
+        brick.offset = 0.5
+        brick.offset_frequency = 2
+        brick.squash = 1.0
+        brick.inputs["Scale"].default_value = 1.0
+        brick.inputs["Brick Width"].default_value = cfg.get("block", 0.6)
+        brick.inputs["Row Height"].default_value = cfg.get("course", 0.3)
+        brick.inputs["Mortar Size"].default_value = cfg.get("joint", 0.02)
+        brick.inputs["Mortar Smooth"].default_value = 0.1
+        brick.inputs["Color1"].default_value = tuple(x * (1 - vary) for x in c[:3]) + (1.0,)
+        brick.inputs["Color2"].default_value = tuple(min(1.0, x * (1 + vary)) for x in c[:3]) + (1.0,)
+        brick.inputs["Mortar"].default_value = tuple(x * mo for x in c[:3]) + (1.0,)
+        nt.links.new(comb.outputs["Vector"], brick.inputs["Vector"])
+        return brick
+
+    def math(op, a, b_):
+        n = nt.nodes.new("ShaderNodeMath")
+        n.operation = op
+        for i, v in enumerate((a, b_)):
+            if isinstance(v, (int, float)):
+                n.inputs[i].default_value = v
+            else:
+                nt.links.new(v, n.inputs[i])
+        return n.outputs["Value"]
+
+    nsep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nrm = nt.nodes.new("ShaderNodeNewGeometry")
+    nt.links.new(nrm.outputs["Normal"], nsep.inputs["Vector"])
+    ax, ay, az = (math("ABSOLUTE", nsep.outputs[k], 0.0) for k in ("X", "Y", "Z"))
+    on_x = math("MULTIPLY", math("GREATER_THAN", ax, ay), math("GREATER_THAN", ax, az))
+    on_y = math("MULTIPLY", math("GREATER_THAN", ay, math("SUBTRACT", ax, 1e-6)), math("GREATER_THAN", ay, az))
+    bx, by, bz = plane(("Y", "Z")), plane(("X", "Z")), plane(("X", "Y"))
+
+    def pick(out):
+        m1 = nt.nodes.new("ShaderNodeMix")
+        m1.data_type = "RGBA"
+        nt.links.new(on_y, m1.inputs["Factor"])
+        nt.links.new(bz.outputs[out], m1.inputs["A"])
+        nt.links.new(by.outputs[out], m1.inputs["B"])
+        m2 = nt.nodes.new("ShaderNodeMix")
+        m2.data_type = "RGBA"
+        nt.links.new(on_x, m2.inputs["Factor"])
+        nt.links.new(m1.outputs["Result"], m2.inputs["A"])
+        nt.links.new(bx.outputs[out], m2.inputs["B"])
+        return m2.outputs["Result"]
+
+    nt.links.new(pick("Color"), b.inputs["Base Color"])
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = cfg.get("bump", 0.5)
+    bump.inputs["Distance"].default_value = 0.05
+    nt.links.new(pick("Fac"), bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], b.inputs["Normal"])
+    return m
+
+
 def stone_material(key, color, rough, cfg):
+    if cfg.get("pattern") == "coursed":
+        return coursed_stone_material(key, color, rough, cfg)
     m = principled(key, color, rough)
     nt = m.node_tree
     b = nt.nodes["Principled BSDF"]
