@@ -5,7 +5,9 @@
 Reads JOB_DIR/spec.json and the binary grids it names, builds the scene from nothing (terrain,
 swept walls, terraces, the fill, instanced scatter layers, a hero edifice, footprints, points,
 cameras, sun), saves
-a .blend, renders one PNG per camera and, when the spec asks, a contact sheet. It owns no
+a .blend, renders one image per camera (an 8-bit PNG, or a multilayer EXR when the spec's
+``render.output`` asks; one per frame when it has ``render.frames``) and, when the spec asks, a
+contact sheet. It owns no
 numbers: geometry, heights, camera positions, palette additions and the land colouring all
 arrive in the spec, whose format is the render kit's spec document. The built-in palette and land colours are defaults
 that a spec overrides through ``palette`` and ``terrain.shading``.
@@ -25,6 +27,7 @@ Options after JOB_DIR:
     --resolution WxH
     --cameras a,b             render only these cameras (by spec name)
     --threads N               CPU render threads (default: all)
+    --frames a-b              render only these frames of the spec's ``render.frames``
 
 A spec that names ``"kit": {"version": N}`` must match KIT_VERSION, or this exits 3 before
 building anything. Exit 4: GPU asked for and none found. Exit 2: bad arguments. On success
@@ -37,13 +40,14 @@ import os
 import re
 import sys
 import time
+import zlib
 
 import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-KIT_VERSION = 6
+KIT_VERSION = 7
 T0 = time.time()
 
 
@@ -974,6 +978,184 @@ def archetype(shape, params=None):
     return ARCHETYPES[shape](params or {})
 # ── end archetypes ──────────────────────────────────────────────────────────────────────
 
+# ── render rules (pure Python: no bpy, no numpy; site_scene_kit execs this section alone) ──
+# What ``render.output``, ``render.frames`` and a keyed camera or sun mean, in one place, so the
+# spec side refuses a bad block before a render box ever sees it. Every refusal is a ValueError.
+
+# pass name in the spec -> the view-layer switches it turns on ("cycles." = the Cycles half)
+RENDER_PASSES = {
+    "depth": ("use_pass_z",), "mist": ("use_pass_mist",), "normal": ("use_pass_normal",),
+    "position": ("use_pass_position",), "uv": ("use_pass_uv",), "vector": ("use_pass_vector",),
+    "diffuse": ("use_pass_diffuse_direct", "use_pass_diffuse_indirect", "use_pass_diffuse_color"),
+    "glossy": ("use_pass_glossy_direct", "use_pass_glossy_indirect", "use_pass_glossy_color"),
+    "transmission": ("use_pass_transmission_direct", "use_pass_transmission_indirect",
+                     "use_pass_transmission_color"),
+    "volume": ("cycles.use_pass_volume_direct", "cycles.use_pass_volume_indirect"),
+    "emission": ("use_pass_emit",), "environment": ("use_pass_environment",),
+    "ao": ("use_pass_ambient_occlusion",),
+}
+DEFAULT_PASSES = ("depth", "normal", "position", "diffuse", "glossy", "emission", "mist")
+CRYPTOMATTES = ("object", "material", "asset")
+EXR_CODECS = ("ZIP", "ZIPS", "PIZ", "DWAA", "DWAB", "RLE", "NONE")
+EXR_COLORSPACES = ("ACEScg", "Linear Rec.709")
+KEY_INTERP = ("linear", "smooth", "hold")
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _names(block, key, default, known):
+    got = block.get(key, default)
+    if not isinstance(got, (list, tuple)) or any(not isinstance(n, str) for n in got):
+        raise ValueError("render.output.%s must be a list of names" % key)
+    bad = sorted(set(got) - set(known))
+    if bad:
+        raise ValueError("render.output.%s: unknown %s (known: %s)"
+                         % (key, ", ".join(bad), ", ".join(known)))
+    return [n for n in known if n in got]
+
+
+def output_config(render):
+    """``render.output`` with its defaults filled in. Without the block: the 8-bit PNG."""
+    o = render.get("output")
+    if o is None:
+        return {"format": "PNG"}
+    if not isinstance(o, dict):
+        raise ValueError("render.output must be an object")
+    fmt = str(o.get("format", "EXR")).upper()
+    if fmt not in ("PNG", "EXR"):
+        raise ValueError("render.output.format must be PNG or EXR, not %r" % o.get("format"))
+    known = {"format"} if fmt == "PNG" else {"format", "depth", "codec", "colorspace", "passes",
+                                             "cryptomatte", "preview"}
+    extra = sorted(set(o) - known)
+    if extra:
+        raise ValueError("render.output: %s not read with format %s" % (", ".join(extra), fmt))
+    if fmt == "PNG":
+        return {"format": "PNG"}
+    c = {"format": "EXR", "depth": o.get("depth", "half"), "codec": str(o.get("codec", "ZIP")).upper(),
+         "colorspace": o.get("colorspace", "ACEScg"),
+         "passes": _names(o, "passes", DEFAULT_PASSES, tuple(RENDER_PASSES)),
+         "cryptomatte": _names(o, "cryptomatte", CRYPTOMATTES, CRYPTOMATTES),
+         "preview": o.get("preview", False)}
+    for key, ok in (("depth", ("half", "float")), ("codec", EXR_CODECS),
+                    ("colorspace", EXR_COLORSPACES), ("preview", (True, False))):
+        if c[key] not in ok:
+            raise ValueError("render.output.%s must be one of %s, not %r"
+                             % (key, ", ".join(map(str, ok)), c[key]))
+    if "vector" in c["passes"] and render.get("motion_blur"):
+        raise ValueError("render.output: Cycles writes no vector pass with motion_blur on; drop one")
+    return c
+
+
+def frame_config(spec):
+    """{"frames": [first, last] or None, "fps", "shutter": None or frames}, every keyed camera and
+    the sun checked on the way."""
+    r = spec.get("render") or {}
+    fr = r.get("frames")
+    if fr is not None and (not isinstance(fr, (list, tuple)) or len(fr) != 2
+                           or any(not isinstance(f, int) or isinstance(f, bool) for f in fr)
+                           or not 0 <= fr[0] <= fr[1]):
+        raise ValueError("render.frames must be [first, last], whole numbers from 0 up")
+    fps = r.get("fps", 24)
+    if not _number(fps) or fps < 1:
+        raise ValueError("render.fps must be a number from 1 up, not %r" % (fps,))
+    mb, shutter = r.get("motion_blur"), None
+    if mb:
+        shutter = mb.get("shutter", 0.5) if isinstance(mb, dict) else 0.5
+        if not _number(shutter) or not 0 < shutter <= 1:
+            raise ValueError("render.motion_blur.shutter is in frames, above 0 and at most 1")
+        if fr is None:
+            raise ValueError("render.motion_blur needs render.frames")
+    for c in spec.get("cameras", []):
+        check_keys("camera %s" % c["name"], c, camera_fields(c))
+    check_keys("sun", spec.get("sun") or {}, SUN_FIELDS)
+    return {"frames": list(fr) if fr is not None else None, "fps": fps, "shutter": shutter}
+
+
+def frames_arg(text, frames):
+    """``--frames a-b`` (or one frame, ``a``) as [a, b], inside the spec's own range."""
+    if frames is None:
+        raise ValueError("--frames: the job has no render.frames")
+    a, _, b = text.partition("-")
+    try:
+        got = [int(a), int(b or a)]
+    except ValueError:
+        raise ValueError("--frames wants a-b, not %r" % text)
+    if not frames[0] <= got[0] <= got[1] <= frames[1]:
+        raise ValueError("--frames %s is not inside the job's %d-%d" % (text, frames[0], frames[1]))
+    return got
+
+
+SUN_FIELDS = {"azimuth_deg": None, "elevation_deg": None, "energy": 7.0}
+
+
+def camera_fields(c):
+    return {"eye": None, "target": None, ("ortho_scale" if "ortho_scale" in c else "lens"): None}
+
+
+def check_keys(who, item, fields):
+    keys = item.get("keys")
+    if keys is None:
+        return
+    if not isinstance(keys, list) or not keys:
+        raise ValueError("%s: keys must be a list of {frame, ...}" % who)
+    if item.get("interp", "smooth") not in KEY_INTERP:
+        raise ValueError("%s: interp must be one of %s" % (who, ", ".join(KEY_INTERP)))
+    last = None
+    for k in keys:
+        f = k.get("frame") if isinstance(k, dict) else None
+        if not isinstance(f, int) or isinstance(f, bool) or (last is not None and f <= last):
+            raise ValueError("%s: every key needs a whole-number frame, in rising order" % who)
+        last = f
+        extra = sorted(set(k) - set(fields) - {"frame"})
+        if extra:
+            raise ValueError("%s: a key cannot set %s" % (who, ", ".join(extra)))
+        for name, default in fields.items():
+            v = k.get(name, item.get(name, default))
+            vec = name in ("eye", "target")
+            if not (len(v) == 3 and all(map(_number, v)) if vec and isinstance(v, (list, tuple))
+                    else not vec and _number(v)):
+                raise ValueError("%s: key at frame %d has a bad %s: %r" % (who, f, name, v))
+
+
+def keyed_at(item, fields, frame):
+    """{field: value} of a camera or sun at ``frame``. A key leaves out what stays at the item's
+    own value; before the first key and after the last the value holds. ``smooth`` is a cubic
+    through the keys that starts and ends at rest; ``linear`` joins them; ``hold`` steps."""
+    base = {n: item.get(n, d) for n, d in fields.items()}
+    keys = item.get("keys")
+    if not keys:
+        return base
+    how, ts = item.get("interp", "smooth"), [k["frame"] for k in keys]
+    i = max([0] + [j for j, t in enumerate(ts) if t <= frame])
+    j = min(i + 1, len(keys) - 1)
+    u = 0.0 if i == j or frame <= ts[0] else (frame - ts[i]) / float(ts[j] - ts[i])
+
+    def one(vals):
+        a, b = vals[i], vals[j]
+        if how == "hold" or u == 0.0:
+            return float(a)
+        if how == "linear":
+            return a + (b - a) * u
+
+        def slope(k):
+            if k in (0, len(ts) - 1):
+                return 0.0
+            return (vals[k + 1] - vals[k - 1]) / float(ts[k + 1] - ts[k - 1])
+        h, u2, u3 = ts[j] - ts[i], u * u, u * u * u
+        return ((2 * u3 - 3 * u2 + 1) * a + (u3 - 2 * u2 + u) * h * slope(i)
+                + (3 * u2 - 2 * u3) * b + (u3 - u2) * h * slope(j))
+
+    out = {}
+    for n in fields:
+        vs = [k.get(n, base[n]) for k in keys]
+        out[n] = ([one([v[x] for v in vs]) for x in range(3)] if n in ("eye", "target") else one(vs))
+    return out
+
+
+# ── end render rules ────────────────────────────────────────────────────────────────────
+
 
 def die(code, msg):
     print("SITE_SCENE_ERROR %d: %s" % (code, msg), file=sys.stderr, flush=True)
@@ -985,7 +1167,7 @@ def parse_args(argv):
         die(2, "usage: blender -b --factory-startup -P site_scene_blender.py -- JOB_DIR [options]")
     o = {"job": os.path.abspath(argv[0]), "render": True}
     vals = {"--out", "--device", "--gpu-api", "--engine", "--samples", "--resolution",
-            "--cameras", "--threads"}
+            "--cameras", "--threads", "--frames"}
     i = 1
     while i < len(argv):
         k = argv[i]
@@ -1040,6 +1222,16 @@ ONLY = [c.strip() for c in ARGS.get("cameras", "").split(",") if c.strip()]
 _unknown = sorted(set(ONLY) - {c["name"] for c in spec["cameras"]})
 if _unknown:
     die(2, "--cameras names no camera in the spec: %s" % ", ".join(_unknown))
+try:
+    OUTPUT = output_config(spec.get("render") or {})
+    TIME = frame_config(spec)
+    FRAMES = frames_arg(ARGS["frames"], TIME["frames"]) if "frames" in ARGS else TIME["frames"]
+except ValueError as _exc:
+    die(2, str(_exc))
+ENGINE = (ARGS.get("engine") or os.environ.get("SITE_SCENE_ENGINE")
+          or (spec.get("render") or {}).get("engine") or "EEVEE").upper()
+if OUTPUT["format"] == "EXR" and ENGINE != "CYCLES":
+    die(2, "render.output EXR needs the CYCLES engine; EEVEE does not write every pass")
 
 
 def job_file(name):
@@ -1876,7 +2068,7 @@ def bank_group(name, coll, n_var, near, far):
     ln.new(idx.outputs[0], iop.inputs["Instance Index"])
     ln.new(rot.outputs["Attribute"], iop.inputs["Rotation"])
     ln.new(iop.outputs[0], go.inputs[0])
-    return ng, eye.identifier
+    return ng, eye.identifier, [(g1, float(near)), (g2, float(far))]
 
 
 BANK_EYES = []
@@ -1927,10 +2119,10 @@ if BK and BK.get("count"):
     a.data.foreach_set("value", np.ascontiguousarray(brows[:, 5]))
     o = bpy.data.objects.new("Banks — %s (%d)" % (BK["key"], len(brows)), pts)
     c_banks.objects.link(o)
-    ng, sock = bank_group("banks — " + BK["key"], c_bproto, nv, BK["near_m"], BK["mid_m"])
+    ng, sock, cuts = bank_group("banks — " + BK["key"], c_bproto, nv, BK["near_m"], BK["mid_m"])
     md = o.modifiers.new("banks", "NODES")
     md.node_group = ng
-    BANK_EYES.append((md, sock))
+    BANK_EYES.append((md, sock, cuts))
     tag(o, {"source": BK.get("source", ""), "generated": True, "count": len(brows), "key": BK["key"],
             "near_m": BK["near_m"], "mid_m": BK["mid_m"]})
     print("banks:", json.dumps({"key": BK["key"], "count": len(brows), "variants": nv}), flush=True)
@@ -1969,10 +2161,10 @@ def culled_group(name, proto, reach):
     ln.new(attrs[0].outputs["Attribute"], iop.inputs["Rotation"])
     ln.new(attrs[1].outputs["Attribute"], iop.inputs["Scale"])
     ln.new(iop.outputs[0], go.inputs[0])
-    return ng, eye.identifier
+    return ng, eye.identifier, [(lt, float(reach))]
 
 
-ECON_COUNTS, ECON_EYES = {}, []                        # (modifier, socket id) per culled kind
+ECON_COUNTS, ECON_EYES = {}, []        # (modifier, socket id, [(compare node, metres)]) per culled kind
 if EC:
     c_econ = collection("Economy — tracks, work yards, people, smoke (generated)", root)
     c_tracks = collection("Economy: tracks", c_econ)
@@ -2015,9 +2207,9 @@ if EC:
             o = bpy.data.objects.new("Economy — %s (%d)" % (kd["name"], len(R)), pts)
             c_elayer[kd["layer"]].objects.link(o)
             md = o.modifiers.new("instance " + kd["name"], "NODES")
-            ng, sock = culled_group("economy — " + kd["name"], po, kd.get("show_m", 1e9))
+            ng, sock, cuts = culled_group("economy — " + kd["name"], po, kd.get("show_m", 1e9))
             md.node_group = ng
-            ECON_EYES.append((md, sock))
+            ECON_EYES.append((md, sock, cuts))
             tag(o, {"source": EC.get("source", ""), "generated": True, "count": len(R),
                     "layer": kd["layer"], "kind": kd["name"], "shape": kd["shape"],
                     "show_m": kd.get("show_m", 0)})
@@ -2025,10 +2217,13 @@ if EC:
     print("economy:", json.dumps(ECON_COUNTS), flush=True)
 
 
-def set_eye(loc):
+def set_eye(loc, slack=0.0):
     """Point every culled economy kind, and the banks' levels of detail, at the camera about to
-    render."""
-    for md, sock in ECON_EYES + BANK_EYES:
+    render. A moving camera passes the middle of its path and, as ``slack``, the path's radius:
+    every distance grows by it, so nothing appears or changes level in the middle of a shot."""
+    for md, sock, cuts in ECON_EYES + BANK_EYES:
+        for node, metres in cuts:
+            node.inputs[1].default_value = metres + slack
         md[sock] = tuple(loc)
         md.id_data.update_tag()
 
@@ -2163,15 +2358,63 @@ for pt in spec.get("points", []):
 
 # ── light, world, cameras ──────────────────────────────────────────────────────────────
 sun_d = bpy.data.lights.new("Sun", "SUN")
-sun_d.energy = spec["sun"].get("energy", 7.0)
 if "color" in spec["sun"]:
     sun_d.color = hexc(spec["sun"]["color"])[:3]
 sun_d.angle = math.radians(1.5)
 sun = bpy.data.objects.new("Sun", sun_d)
 c_cams.objects.link(sun)
-az, el = math.radians(spec["sun"]["azimuth_deg"]), math.radians(spec["sun"]["elevation_deg"])
-to_sun = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
-sun.rotation_euler = (-to_sun).to_track_quat("-Z", "Y").to_euler()
+
+
+def sun_quat(az_deg, el_deg):
+    az, el = math.radians(az_deg), math.radians(el_deg)
+    to_sun = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
+    return (-to_sun).to_track_quat("-Z", "Y")
+
+
+def fcurves_of(block):
+    """A datablock's F-curves. Blender 5 keeps them in the action's channel bag for its slot."""
+    ad = block.animation_data
+    if hasattr(ad.action, "fcurves"):
+        return list(ad.action.fcurves)
+    return [fc for layer in ad.action.layers for strip in layer.strips
+            for fc in strip.channelbag(ad.action_slot).fcurves]
+
+
+def bake(ob, item, fields, pose, data_path, data_value):
+    """Key ``ob`` on every frame of the job's whole range and one either side (motion blur looks
+    past the ends), whatever --frames asks, so a part of a shot matches the whole. ``pose`` gives
+    (location or None, quaternion) for the values at a frame; ``data_value`` the lens, scale or
+    energy. Straight lines between frames; a ``hold`` steps half a frame early, which keeps the
+    shutter from smearing a cut."""
+    hold = item.get("interp") == "hold"
+    a, b = TIME["frames"]
+    ob.rotation_mode, last = "QUATERNION", None
+    for f in range(a - 1, b + 2):
+        v = keyed_at(item, fields, f)
+        loc, q = pose(v)
+        if last is not None and q.dot(last) < 0:       # the short way round between two frames
+            q.negate()
+        last = q.copy()
+        at = f - 0.5 if hold else f
+        if loc is not None:
+            ob.location = loc
+            ob.keyframe_insert("location", frame=at)
+        ob.rotation_quaternion = q
+        ob.keyframe_insert("rotation_quaternion", frame=at)
+        setattr(ob.data, data_path, data_value(v))
+        ob.data.keyframe_insert(data_path, frame=at)
+    for block in (ob, ob.data):
+        for fc in fcurves_of(block):
+            for kp in fc.keyframe_points:
+                kp.interpolation = "CONSTANT" if hold else "LINEAR"
+
+
+_sun0 = keyed_at(spec["sun"], SUN_FIELDS, (spec["sun"].get("keys") or [{"frame": 0}])[0]["frame"])
+sun_d.energy = _sun0["energy"]
+sun.rotation_euler = sun_quat(_sun0["azimuth_deg"], _sun0["elevation_deg"]).to_euler()
+if spec["sun"].get("keys") and TIME["frames"]:
+    bake(sun, spec["sun"], SUN_FIELDS, lambda v: (None, sun_quat(v["azimuth_deg"], v["elevation_deg"])),
+         "energy", lambda v: v["energy"])
 
 world = bpy.data.worlds.new("World")
 scene.world = world
@@ -2195,8 +2438,11 @@ if hdri:
 mist = scene.world.mist_settings
 mist.start, mist.depth = 4000, 30000
 
-cams = []
+cams, EYES = [], []                                    # EYES: (middle of the camera's path, its radius)
 for c in spec["cameras"]:
+    fields = camera_fields(c)
+    if c.get("keys"):                                 # a still of a keyed camera is its first key
+        c = dict(c, **keyed_at(c, fields, c["keys"][0]["frame"]))
     cd = bpy.data.cameras.new(c["name"])
     cd.clip_start, cd.clip_end = 1.0, 120000.0
     if "ortho_scale" in c:
@@ -2216,8 +2462,19 @@ for c in spec["cameras"]:
         if k in c:
             co[k] = c[k]
     cams.append(co)
+    EYES.append((co.location.copy(), 0.0))
+    if c.get("keys") and TIME["frames"]:
+        ortho = "ortho_scale" in c
+        bake(co, c, fields,
+             lambda v: (v["eye"], Matrix().to_quaternion() if ortho else
+                        (Vector(v["target"]) - Vector(v["eye"])).to_track_quat("-Z", "Y")),
+             "ortho_scale" if ortho else "lens", lambda v: v["ortho_scale" if ortho else "lens"])
+        path = [Vector(keyed_at(c, fields, f)["eye"])
+                for f in range(TIME["frames"][0], TIME["frames"][1] + 1)]
+        mid = Vector([(min(p[x] for p in path) + max(p[x] for p in path)) / 2 for x in range(3)])
+        EYES[-1] = (mid, max((p - mid).length for p in path))
 scene.camera = cams[0]
-set_eye(cams[0].location)                             # the saved .blend culls from the first camera
+set_eye(*EYES[0])                                     # the saved .blend culls from the first camera
 
 
 # ── provenance ─────────────────────────────────────────────────────────────────────────
@@ -2256,8 +2513,7 @@ def enable_gpu(apis):
 
 
 RS = spec.get("render", {})
-engine = (ARGS.get("engine") or os.environ.get("SITE_SCENE_ENGINE") or RS.get("engine")
-          or "EEVEE").upper()
+engine = ENGINE
 DEVICE = {"device": "CPU", "api": None, "gpus": []}
 if engine == "CYCLES":
     scene.render.engine = "CYCLES"
@@ -2295,7 +2551,7 @@ try:
     scene.view_settings.look = "AgX - Medium High Contrast"
 except TypeError:
     pass
-if RS.get("stamp"):                                   # burn the camera's name into each render
+if RS.get("stamp") and OUTPUT["format"] == "PNG":     # burn the camera's name in; never into an EXR
     r = scene.render
     r.use_stamp = True
     for f in ("date", "time", "render_time", "frame", "frame_range", "memory", "hostname",
@@ -2304,6 +2560,77 @@ if RS.get("stamp"):                                   # burn the camera's name i
             setattr(r, "use_stamp_" + f, False)
     r.use_stamp_note = True
     r.stamp_font_size = 22
+
+
+def quiet_stamp():
+    """No clock, host, path or timing in an image's metadata: the same job writes the same bytes."""
+    for f in ("date", "time", "render_time", "memory", "hostname", "filename"):
+        if hasattr(scene.render, "use_stamp_" + f):
+            setattr(scene.render, "use_stamp_" + f, False)
+
+
+def to_acescg():
+    """Move the built scene to an ACEScg working space, colours and all. Blender 5 can; 4.2's
+    working space is fixed at linear Rec.709, so there the EXR is converted as it is written.
+    Blender's operator skips mesh colours (the terrain's zones), so those are converted here.
+    Returns the working space the render is lit in."""
+    if not hasattr(bpy.data, "colorspace"):
+        return "Linear Rec.709"
+    from mathutils import Color
+    bpy.ops.wm.set_working_color_space(working_space="ACEScg", convert_colors=True)
+    if bpy.data.colorspace.working_space != "ACEScg":
+        die(1, "Blender refused the ACEScg working space")
+    to = np.array([Color(c).from_rec709_linear_to_scene_linear()[:]
+                   for c in ((1, 0, 0), (0, 1, 0), (0, 0, 1))], np.float32)
+    for me in bpy.data.meshes:
+        for at in me.color_attributes:
+            if at.data_type != "FLOAT_COLOR" or not len(at.data):
+                continue
+            px = np.empty(len(at.data) * 4, np.float32)
+            at.data.foreach_get("color", px)
+            px = px.reshape(-1, 4)
+            px[:, :3] = px[:, :3] @ to
+            at.data.foreach_set("color", px.ravel())
+    return "ACEScg"
+
+
+def image_format(fmt):
+    """Point the scene's image settings at the PNG (Blender's own defaults) or the EXR."""
+    im = scene.render.image_settings
+    exr = fmt == "EXR"
+    if hasattr(im, "media_type"):                     # Blender 5 sorts formats by medium
+        im.media_type = "MULTI_LAYER_IMAGE" if exr else "IMAGE"
+    im.file_format = "OPEN_EXR_MULTILAYER" if exr else "PNG"
+    im.color_depth = {"half": "16", "float": "32"}[OUTPUT["depth"]] if exr else "8"
+    im.color_management = "OVERRIDE" if exr else "FOLLOW_SCENE"
+    if exr:
+        im.exr_codec = OUTPUT["codec"]
+        im.linear_colorspace_settings.name = OUTPUT["colorspace"]
+
+
+WORKING_SPACE = None
+if OUTPUT["format"] == "EXR":
+    WORKING_SPACE = to_acescg() if OUTPUT["colorspace"] == "ACEScg" else "Linear Rec.709"
+    vl = scene.view_layers[0]
+    for name in OUTPUT["passes"]:
+        for attr in RENDER_PASSES[name]:
+            half, _, leaf = attr.rpartition(".")
+            setattr(vl.cycles if half else vl, leaf, True)
+    for name in OUTPUT["cryptomatte"]:
+        setattr(vl, "use_pass_cryptomatte_" + name, True)
+    vl.pass_cryptomatte_depth = 6                     # three ranked pairs of (id, coverage) layers
+    image_format("EXR")
+if FRAMES:
+    a, b = TIME["frames"]
+    scene.frame_start, scene.frame_end = a, b
+    scene.render.fps = max(1, int(round(TIME["fps"])))
+    scene.render.fps_base = scene.render.fps / float(TIME["fps"])
+    if TIME["shutter"]:
+        scene.render.use_motion_blur = True
+        scene.render.motion_blur_shutter = TIME["shutter"]
+    scene.frame_set(FRAMES[0])
+if FRAMES or OUTPUT["format"] == "EXR":
+    quiet_stamp()
 blend = os.path.join(OUT, safe_name(os.path.basename(m.get("blend", "%s.blend" % m.get("place", "site")))))
 bpy.ops.wm.save_as_mainfile(filepath=blend)
 print("saved", blend)
@@ -2358,8 +2685,36 @@ def hide_for(cam_spec):
             ob.hide_render = bool(pre) and ob.name.startswith(pre)
 
 
+def settle(path):
+    """Zero the render timings Cycles writes into an image's header (EXR attributes, PNG text
+    chunks). Nothing switches them off, and they would make two renders of one job differ. The
+    length stays, so no offset in the file moves."""
+    with open(path, "rb") as fh:
+        data = bytearray(fh.read())
+    zero = lambda a, b: data.__setitem__(slice(a, b), re.sub(rb"[0-9]", b"0", bytes(data[a:b])))
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        at = 8
+        while at < len(data):
+            n, kind = int.from_bytes(data[at:at + 4], "big"), bytes(data[at + 4:at + 8])
+            body, end = at + 8, at + 8 + n
+            m_ = re.match(rb"cycles\.[^\0]+_time\0", bytes(data[body:end])) if kind == b"tEXt" else None
+            if m_:
+                zero(body + m_.end(), end)
+                data[end:end + 4] = zlib.crc32(bytes(data[at + 4:end])).to_bytes(4, "big")
+            at = end + 4
+    else:
+        for m_ in list(re.finditer(rb"cycles\.[^\0]{1,64}_time\0string\0", data)):
+            n = int.from_bytes(data[m_.end():m_.end() + 4], "little")
+            if n <= 32:
+                zero(m_.end() + 4, m_.end() + 4 + n)
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
 T_BUILT = time.time()
-shots, sheet = [], None
+shots, previews, firsts, sheet = [], [], [], None      # firsts: each camera's first PNG, for the sheet
+EXR = OUTPUT["format"] == "EXR"
+WANT_PNG = EXR and (OUTPUT["preview"] or bool(RS.get("contact_sheet")))
 if LOOKS_USED and cams:
     # Each look plugin repaints what its prepare() made (library_protos) and leaves the kit's
     # own materials as they are.
@@ -2370,22 +2725,41 @@ if LOOKS_USED and cams:
         print("look %s:" % os.path.splitext(os.path.basename(path))[0].replace("site_look_", ""),
               sorted(set(used)), flush=True)
 if RENDER:
-    for co, cs in zip(cams, spec["cameras"]):
+    for co, cs, eye in zip(cams, spec["cameras"], EYES):
         if ONLY and cs["name"] not in ONLY:
             continue
         hide_for(cs)
         scene.camera = co
-        set_eye(co.location)
+        set_eye(*eye)
         scene.render.stamp_note_text = co.name[4:] + (
             "  ·  eye %.1f m  ·  %s" % (cs["eye_m"], cs["serves"]) if "eye_m" in cs else "")
-        path = os.path.join(OUT, "render_%s.png" % safe_name(co.name[4:]))
-        scene.render.filepath = path
-        bpy.ops.render.render(write_still=True)
-        shots.append(path)
-        print("rendered", path, flush=True)
+        for frame in (range(FRAMES[0], FRAMES[1] + 1) if FRAMES else (None,)):
+            stem = os.path.join(OUT, "render_%s" % safe_name(co.name[4:]))
+            if frame is not None:
+                stem += ".%04d" % frame
+                scene.frame_set(frame)
+                if engine == "CYCLES":
+                    scene.cycles.seed = frame         # the noise moves, the same way every run
+            path = stem + (".exr" if EXR else ".png")
+            scene.render.filepath = path
+            bpy.ops.render.render(write_still=True)
+            if EXR or FRAMES:
+                settle(path)
+            shots.append(path)
+            png = path
+            if WANT_PNG:
+                png = stem + ".png"
+                image_format("PNG")
+                bpy.data.images["Render Result"].save_render(png, scene=scene)
+                image_format("EXR")
+                settle(png)
+                previews.append(png)
+            if not firsts or firsts[-1][0] != co.name:
+                firsts.append((co.name, png))
+            print("rendered", path, flush=True)
     print("RENDERS", json.dumps(shots))
     if RS.get("contact_sheet") and shots:
-        sheet = contact_sheet(shots, [c.name[4:] for c in cams])
+        sheet = contact_sheet([p for _, p in firsts], [c.name[4:] for c in cams])
         print("contact sheet:", sheet)
 
 # ── result.json: what a render service reads back (written last, so its presence means done) ──
@@ -2395,6 +2769,9 @@ result = {"status": "ok", "kit_version": KIT_VERSION, "blender": bpy.app.version
           "samples": getattr(scene.cycles, "samples", None) if engine == "CYCLES" else None,
           "resolution": [scene.render.resolution_x, scene.render.resolution_y],
           "blend": _rel(blend), "renders": [_rel(p) for p in shots],
+          "previews": [_rel(p) for p in previews],
+          "output": dict(OUTPUT, working_space=WORKING_SPACE) if EXR else OUTPUT,
+          "frames": FRAMES, "fps": TIME["fps"] if FRAMES else None,
           "contact_sheet": _rel(sheet) if sheet else None, "scatter": SCATTER_COUNTS,
           "economy": ECON_COUNTS,
           "seconds": {"build": round(T_BUILT - T0, 1), "render": round(time.time() - T_BUILT, 1)}}

@@ -47,6 +47,7 @@ Keep `-b` (no window), `--factory-startup` (ignores any Blender settings on the 
 | `--resolution WxH` | e.g. `1600x900` |
 | `--cameras a,b` | render only these cameras, by their names in the spec |
 | `--threads N` | cap CPU render threads |
+| `--frames a-b` | render only these frames of the job's range, to resume or split a shot |
 | `--no-render` | build and save the .blend only |
 
 When an option is left out, the job's own setting applies.
@@ -67,13 +68,14 @@ Every refusal from the script prints one line starting `SITE_SCENE_ERROR <code>:
 
 ```json
 {
-  "status": "ok", "kit_version": 3, "blender": "4.2.3 LTS",
+  "status": "ok", "kit_version": 7, "blender": "4.2.3 LTS",
   "place": "example", "commit": "example",
   "engine": "CYCLES", "device": "GPU", "api": "CUDA", "gpus": ["NVIDIA GeForce GTX 1080 Ti"],
   "samples": 16, "resolution": [1280, 720],
   "blend": "example.blend",
   "renders": ["render_from_the_sea.png", "render_plan.png", "render_up_the_street.png",
               "render_the_harbour.png"],
+  "previews": [], "output": {"format": "PNG"}, "frames": null, "fps": null,
   "contact_sheet": "contact_sheet.png",
   "scatter": {"fir": 720, "oak": 480, "scrub": 250, "reeds": 160, "boat": 6,
               "boat_drawn_up": 6, "rack": 24, "stone_stack": 12, "fire_pit": 10},
@@ -105,6 +107,10 @@ place to start.
 
 ## Versions
 
+- **v7** adds film output: `render.output` for a multilayer EXR with render passes, Cryptomatte and
+  ACEScg colour, `render.frames` for a numbered frame per frame, `keys` on cameras and the sun, and
+  motion blur. A job that asks for none of it renders the same pixels as on v6. A v6 job runs on
+  v7 unchanged once its `kit` version is raised. See `cameras` and `render` in [SPEC.md](SPEC.md).
 - **v4** fixes the render half showing the scatter prototypes: every shot drew each one once at
   the origin. Anything the build hides from render now stays hidden in every camera, with or
   without a `hide` list. A v3 job runs on v4 unchanged once its `kit` version is raised.

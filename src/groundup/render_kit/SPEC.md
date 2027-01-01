@@ -217,7 +217,9 @@ or `"shape": "box"` with `"dims": [w, d, h]` and `"rot_deg"`, plus `material` an
 
 ## sun, world
 
-`sun`: `azimuth_deg` (clockwise from north), `elevation_deg`, optional `energy` and `color`.
+`sun`: `azimuth_deg` (clockwise from north), `elevation_deg`, optional `energy` and `color`. It may
+carry `keys` and `interp` as a camera does, each key setting any of `azimuth_deg`, `elevation_deg`
+and `energy`. Azimuth is read as a plain number, so a sun that crosses north goes past 360.
 `world`: optional background `color` and `strength`.
 
 ## cameras
@@ -226,16 +228,61 @@ or `"shape": "box"` with `"dims": [w, d, h]` and `"rot_deg"`, plus `material` an
 of `lens` for a straight-down orthographic plan. `hide` lists object-name prefixes left out of
 that camera's render only, for a cutaway.
 
+A camera moves when it has `keys` and the job has `render.frames`. Added in kit v7.
+
+```json
+{"name": "dolly", "eye": [0, -40, 1.7], "target": [0, 0, 3], "lens": 35, "interp": "smooth",
+ "keys": [{"frame": 1}, {"frame": 72, "eye": [12, -30, 1.7]}, {"frame": 120, "lens": 50}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `keys` | `[{"frame", "eye"?, "target"?, "lens"?}]` in rising frame order (`ortho_scale` instead of `lens` for a plan). What a key leaves out is the camera's own value, not the previous key's |
+| `interp` | `smooth` (default: a curve through every key, at rest at both ends), `linear`, or `hold` (a cut at each key) |
+
+Before the first key and after the last, the camera stands still. Without `render.frames`, a keyed
+camera renders one still from its first key. For a moving camera the economy's `show_m` and the
+banks' distances are measured from the middle of its path and widened by the path's radius, so
+nothing appears or changes detail during a shot. A long move therefore draws more than a still.
+
 ## render, sea
 
 `render`: `engine` (`EEVEE` or `CYCLES`), `samples`, `resolution` `[w, h]`, `stamp` (burn the
 camera name into the image), `contact_sheet` (all renders on one page). Command-line options
 override these.
 
-`sea`: `false` for an inland place, with no sea plane. Default true.
+Added in kit v7, all optional:
+
+| Key | Meaning |
+|---|---|
+| `output` | the file format, below; without it, 8-bit PNG |
+| `frames` | `[first, last]`, both included: every camera, keyed or not, renders each frame. `--frames a-b` renders part of the range, with the same bytes as the whole |
+| `fps` | default 24; 23.976 and the like are kept exactly |
+| `motion_blur` | `true`, or `{"shutter": 0.5}`: how much of a frame the shutter is open, above 0 and at most 1, centred on the frame |
+
+`output` is `{"format": "PNG"}` or a multilayer EXR, which needs the `CYCLES` engine:
+
+| Key | Meaning |
+|---|---|
+| `format` | `EXR` (the default once the block is there) or `PNG` |
+| `depth` | `half` (default) or `float`, for the colour passes. Depth, normal, position and Cryptomatte are always full float |
+| `codec` | `ZIP` (default), `ZIPS`, `PIZ`, `DWAA`, `DWAB` (the last two lose detail), `RLE` or `NONE` |
+| `colorspace` | `ACEScg` (default) or `Linear Rec.709` |
+| `passes` | any of `depth`, `normal`, `position`, `uv`, `vector`, `mist`, `diffuse`, `glossy`, `transmission`, `volume`, `emission`, `environment`, `ao`. Default: `depth`, `normal`, `position`, `diffuse`, `glossy`, `emission`, `mist`. `diffuse`, `glossy` and `transmission` each give direct, indirect and colour; `volume` gives direct and indirect. `vector` can't be combined with `motion_blur` |
+| `cryptomatte` | any of `object`, `material`, `asset`; default all three, `[]` for none |
+| `preview` | `true` also writes each image as a PNG through the view transform. `contact_sheet` turns it on. `stamp` is ignored with an EXR, so neither file has the camera name burned in |
+
+Blender names the passes, and the names differ by version (`DiffCol` in 4.2, `Diffuse Color` in
+5.x). On Blender 5.x an ACEScg job is also lit in ACEScg. Blender 4.2's working space is fixed at
+linear Rec.709, so there the light is computed in Rec.709 and the file converted to ACEScg as it is
+written; `output.working_space` in `result.json` says which happened. The asset Cryptomatte groups
+by parent object, and the kit parents nothing, so today it names the same things as the object one.
+A fill class or scatter kind is one object, so its houses or trees share one matte.
+: `false` for an inland place, with no sea plane. Default true.
 
 ## Outputs
 
 In `--out` (or the job folder): the .blend, `render_<camera>.png` per camera (camera names
-reduced to letters, digits, `.`, `_` and `-`), `contact_sheet.png` when asked for, and
+reduced to letters, digits, `.`, `_` and `-`), or `.exr` when `render.output` asks for it, with the
+frame number before the extension in a frame range (`render_dolly.0001.exr`), `contact_sheet.png` when asked for, and
 `result.json`, written last.
