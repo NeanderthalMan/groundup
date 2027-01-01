@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build one example site through the layers: ground, erosion, ecosystem, scene spec.
 
-    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets] [--overrides FILE ...]
+    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets] [--near] [--overrides FILE ...]
 
 SITE is one of examples/sites.py's SITES (coastal_cove, upland_valley, cadiz_bay). Writes,
 under DIR/SITE (default examples/out/SITE):
@@ -31,6 +31,7 @@ import sites as S  # noqa: E402  (also puts the library on sys.path)
 import ecosystem_fauna as EF  # noqa: E402
 import ecosystem_kit as X  # noqa: E402
 import erosion_kit as EK  # noqa: E402
+import site_ground as GR  # noqa: E402
 import site_overrides as OV  # noqa: E402
 import site_scene_kit as K  # noqa: E402
 
@@ -54,7 +55,7 @@ def _sha(path):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def build(name, out_root, render=False, sheets=True, log=print, overrides=()):
+def build(name, out_root, render=False, sheets=True, log=print, overrides=(), near=False):
     site = S.SITES[name]
     ctx, step = site["ctx"], site["step"]
     out = os.path.join(out_root, name)
@@ -178,6 +179,19 @@ def build(name, out_root, render=False, sheets=True, log=print, overrides=()):
         spec["overrides"] = notes.manifest()
         for o in spec["overrides"]:
             log("[site] %s override %s (%s): %s" % (name, o["name"], o["file"], o["changed"] or "changed nothing"))
+    if near:
+        # stand a third of the way down the longest daily path to water, looking along it
+        g = max(EF.guides(fauna, step, x0, y0)["paths"], key=lambda p: p["length_m"])["points"]
+        at, to = g[len(g) // 3], g[min(len(g) - 1, len(g) // 3 + max(2, int(120 / step)))]
+        cam = {"name": "ground", "eye": [at[0], at[1], ground(*at[:2]) + 1.7],
+               "target": [to[0], to[1], ground(*to[:2]) + 1.0], "lens": 28, "eye_m": 1.7}
+        cameras.append(cam)
+        there = GR.Ground(sc, spec, GR.fields_of(er, res, x0, y0, step), notes).eval(*(X.np.array([c]) for c in at[:2]))[0]
+        cam["eye"][2] = float(there[0]) + 1.7                # over the refined ground, not the grid's
+        gr = GR.refine(sc, spec, GR.fields_of(er, res, x0, y0, step), notes)
+        n = spec["terrain"]["near"]
+        log("[site] %s ground: %d cells, finest %.2f m, the eye %.2f m up; sha %s" % (
+            name, n["counts"]["cells"], gr.p["finest_m"], n["cameras"]["ground"], n["sha256"]["verts"][:12]))
     K.resolve_sun(spec, ctx)                                 # a dated sun takes the site's latitude and orbit
     with open(os.path.join(sc, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=1, sort_keys=True)
@@ -208,13 +222,15 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(HERE, "out"))
     ap.add_argument("--render", action="store_true", help="render the scene in Blender ($BLENDER)")
     ap.add_argument("--no-sheets", action="store_true")
+    ap.add_argument("--near", action="store_true",
+                    help="add an eye-height camera and refine the ground toward it (site_ground.py)")
     ap.add_argument("--overrides", action="append", default=[], metavar="FILE",
                     help="an art-direction file (site_overrides.py); give the site's first, then the shot's")
     a = ap.parse_args(argv)
     if EK.np is None:
         print("numpy is needed for the erosion and ecosystem layers")
         return 2
-    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets, overrides=a.overrides)
+    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets, overrides=a.overrides, near=a.near)
 
 
 if __name__ == "__main__":

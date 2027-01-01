@@ -239,15 +239,20 @@ class Overrides:
         frame (default: the same). ``codes`` is {community key: code}. Results are held to
         ``limits`` ({quantity: (low, high)}), 0 to 1 unless told otherwise. Returns ``fields``."""
         import numpy as np
-        E = N = None
+        for shape in sorted({a.shape for k, a in fields.items() if any(i["o"]["quantity"] == k for i in self.items)}):
+            y, x = np.mgrid[0:shape[0], 0:shape[1]] * float(step)
+            E, N = (to_en or (lambda u, v: (u, v)))(x + x0, y + y0)
+            self.points({k: a for k, a in fields.items() if a.shape == shape}, E, N, codes, limits)
+        return fields
+
+    def points(self, fields, E, N, codes=None, limits=None):
+        """The same for arrays of values at the scene's easts ``E`` and norths ``N``, in place."""
+        import numpy as np
         for it in self.items:
             q = it["o"]["quantity"]
             a = fields.get(q)
             if a is None:
                 continue
-            if E is None or E.shape != a.shape:
-                y, x = np.mgrid[0:a.shape[0], 0:a.shape[1]] * float(step)
-                E, N = (to_en or (lambda u, v: (u, v)))(x + x0, y + y0)
             w = it["where"].grid(E, N)
             if q == "community":
                 if it["o"]["value"] not in (codes or {}):

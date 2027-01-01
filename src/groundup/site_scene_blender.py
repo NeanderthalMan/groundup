@@ -1613,18 +1613,27 @@ ue, un = T["u_axis_en"]
 ve, vn = T["v_axis_en"]
 X = UG * ue + VG * ve
 Y = UG * un + VG * vn
-verts = np.stack([X, Y, H], axis=-1).reshape(-1, 3)
-ii, jj = np.meshgrid(np.arange(nu - 1), np.arange(nv - 1), indexing="ij")
-a = (ii * nv + jj).ravel()
-quads = np.stack([a, a + nv, a + nv + 1, a + 1], axis=-1)   # wound for +Z normals in the EN frame
+NEAR = T.get("near")                                  # the ground refined toward the cameras (site_ground.py)
+if NEAR:
+    verts = np.fromfile(job_file(NEAR["verts"]), dtype="<f4").reshape(-1, 3)
+    loops = np.fromfile(job_file(NEAR["loops"]), dtype="<i4")
+    sizes = np.fromfile(job_file(NEAR["sizes"]), dtype="u1").astype(np.int32)
+    if sizes.sum() != len(loops) or loops.min() < 0 or loops.max() >= len(verts):
+        die(2, "terrain.near: its files do not belong together")
+else:
+    verts = np.stack([X, Y, H], axis=-1).reshape(-1, 3)
+    ii, jj = np.meshgrid(np.arange(nu - 1), np.arange(nv - 1), indexing="ij")
+    a = (ii * nv + jj).ravel()
+    loops = np.stack([a, a + nv, a + nv + 1, a + 1], axis=-1).ravel()   # wound for +Z normals in the EN frame
+    sizes = np.full(len(a), 4, dtype=np.int32)
 me = bpy.data.meshes.new("terrain")
 me.vertices.add(len(verts))
 me.vertices.foreach_set("co", verts.astype(np.float32).ravel())
-me.loops.add(quads.size)
-me.loops.foreach_set("vertex_index", quads.astype(np.int32).ravel())
-me.polygons.add(len(quads))
-me.polygons.foreach_set("loop_start", (np.arange(len(quads)) * 4).astype(np.int32))
-me.polygons.foreach_set("loop_total", np.full(len(quads), 4, dtype=np.int32))
+me.loops.add(len(loops))
+me.loops.foreach_set("vertex_index", loops.astype(np.int32))
+me.polygons.add(len(sizes))
+me.polygons.foreach_set("loop_start", np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(np.int32))
+me.polygons.foreach_set("loop_total", sizes)
 me.update(calc_edges=True)
 me.validate()
 if me.polygons and me.polygons[len(me.polygons) // 2].normal.z < 0:
@@ -1704,6 +1713,14 @@ for g in EC.get("ground", []):
         idx = np.zeros(len(sel), np.int64)
     mix_ = g.get("mix", 0.7)
     col[sel, :3] = col[sel, :3] * (1 - mix_) + tones[idx % len(tones)] * mix_
+if NEAR:                                              # the grid's colours, read where the finer vertices are
+    det = ue * vn - un * ve
+    gx = np.clip(((verts[:, 0] * vn - verts[:, 1] * ve) / det - T["u0"]) / T["step"], 0, nu - 1)
+    gy = np.clip(((verts[:, 1] * ue - verts[:, 0] * un) / det - T["v0"]) / T["step"], 0, nv - 1)
+    gi, gj = np.minimum(gx.astype(int), nu - 2), np.minimum(gy.astype(int), nv - 2)
+    fx, fy, C = (gx - gi)[:, None], (gy - gj)[:, None], col.reshape(nu, nv, 4)
+    col = ((C[gi, gj] * (1 - fx) + C[gi + 1, gj] * fx) * (1 - fy)
+           + (C[gi, gj + 1] * (1 - fx) + C[gi + 1, gj + 1] * fx) * fy).astype(np.float32)
 attr = me.color_attributes.new("zone", "FLOAT_COLOR", "POINT")
 attr.data.foreach_set("color", col.ravel())
 tmat = bpy.data.materials.new("terrain")
@@ -1713,10 +1730,129 @@ ca = nt.nodes.new("ShaderNodeVertexColor")
 ca.layer_name = "zone"
 nt.links.new(ca.outputs["Color"], nt.nodes["Principled BSDF"].inputs["Base Color"])
 nt.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.95
+# What the near ground is made of: two tones, roughness, and the pattern that breaks it up under
+# the mesh's own cells (noise or stones, its size in cells a metre, its height in metres).
+GROUND_LOOK = {"soil": ("#6b5a44", "#4f422f", 0.95, "noise", 14.0, 0.03), "grass": ("#5d6636", "#948c58", 0.95, "noise", 18.0, 0.07),
+               "scree": ("#918a7e", "#69635a", 0.9, "stones", 4.5, 0.06), "rock": ("#7d786f", "#57534c", 0.85, "noise", 3.2, 0.06),
+               "wet": ("#41392c", "#2d2920", 0.3, "noise", 9.0, 0.006), "silt": ("#9c9079", "#877a63", 0.9, "noise", 30.0, 0.003),
+               "wear": ("#8f7e64", "#786850", 0.92, "noise", 20.0, 0.005)}
+
+
+def ground_nodes(nt, near):
+    """Lay the near ground's materials over the land colouring, by the shares each vertex carries."""
+    names, n_, l_ = near["layer_names"], nt.nodes, nt.links
+    W = np.fromfile(job_file(near["layers"]), dtype="u1").reshape(len(verts), len(names)).astype(np.float32) / 255.0
+    layers = [n for n in names if n in GROUND_LOOK]
+    # each layer is mixed over the ones before it, so it carries its share of what they add up to
+    sofar, over = np.zeros(len(verts), np.float32), {}
+    for n in layers:
+        w = W[:, names.index(n)]
+        if n == "wear":                                   # lies on top of whatever is there
+            over[n] = w
+            continue
+        sofar = sofar + w
+        over[n] = np.where(sofar > 1e-6, w / np.maximum(sofar, 1e-6), 0.0)
+    over["near"] = W[:, names.index("near")]
+    chans, socks = list(over), {}
+    for k in range(0, len(chans), 4):
+        part = chans[k:k + 4]
+        at = me.color_attributes.new("ground_%d" % (k // 4), "FLOAT_COLOR", "POINT")
+        at.data.foreach_set("color", np.stack([over[c] for c in part] + [np.ones(len(verts), np.float32)] * (4 - len(part)), 1).ravel())
+        vc = n_.new("ShaderNodeVertexColor")
+        vc.layer_name = at.name
+        sep = n_.new("ShaderNodeSeparateColor")
+        l_.new(vc.outputs["Color"], sep.inputs["Color"])
+        socks.update(zip(part, [sep.outputs["Red"], sep.outputs["Green"], sep.outputs["Blue"], vc.outputs["Alpha"]]))
+    pos = n_.new("ShaderNodeNewGeometry").outputs["Position"]
+
+    def mix(kind, a, b, fac):
+        m_ = n_.new("ShaderNodeMix")
+        m_.data_type = kind
+        ins = [s for s in m_.inputs if s.enabled]
+        for sock, v in zip(ins, (fac, a, b)):
+            if hasattr(v, "is_output"):
+                l_.new(v, sock)
+            else:
+                sock.default_value = v
+        return next(s for s in m_.outputs if s.enabled)
+
+    def look(layer):
+        c1, c2, rough, kind, scale, high = GROUND_LOOK[layer]
+        key = near.get("materials", {}).get(layer)
+        if key in PALETTE and key not in PBR:
+            c1, rough = PALETTE[key]
+            c2 = c1
+        if key in PBR:
+            cfg = PBR[key]
+            sc = n_.new("ShaderNodeVectorMath")
+            sc.operation = "SCALE"
+            sc.inputs["Scale"].default_value = 1.0 / cfg["tile_m"]
+            l_.new(pos, sc.inputs[0])
+
+            def tex(role, colour):
+                t_ = n_.new("ShaderNodeTexImage")
+                t_.image = bpy.data.images.load(job_file(cfg["maps"][role]["file"]), check_existing=True)
+                t_.image.colorspace_settings.name = "sRGB" if colour else "Non-Color"
+                t_.projection, t_.projection_blend = "BOX", 0.25
+                l_.new(sc.outputs["Vector"], t_.inputs["Vector"])
+                return t_.outputs["Color"]
+            colour = tex("color", True)
+            grey = n_.new("ShaderNodeRGBToBW")            # the map's own light and dark stands for its relief
+            l_.new(colour, grey.inputs["Color"])
+            tall = grey.outputs["Val"]
+            return colour, tex("roughness", False) if "roughness" in cfg["maps"] else rough, tall, high
+        if kind == "stones":
+            t_ = n_.new("ShaderNodeTexVoronoi")
+            t_.inputs["Scale"].default_value = scale
+            l_.new(pos, t_.inputs["Vector"])
+            tone, inv = n_.new("ShaderNodeSeparateColor"), n_.new("ShaderNodeMath")
+            l_.new(t_.outputs["Color"], tone.inputs["Color"])
+            inv.operation = "SUBTRACT"
+            inv.inputs[0].default_value = 1.0
+            l_.new(t_.outputs["Distance"], inv.inputs[1])
+            fac, tall = tone.outputs["Red"], inv.outputs["Value"]
+        else:
+            t_ = n_.new("ShaderNodeTexNoise")
+            t_.inputs["Scale"].default_value, t_.inputs["Detail"].default_value = scale, 6.0
+            l_.new(pos, t_.inputs["Vector"])
+            wide = n_.new("ShaderNodeTexNoise")           # and patches of a metre or two, which carry at a distance
+            wide.inputs["Scale"].default_value, wide.inputs["Detail"].default_value = 0.6, 4.0
+            l_.new(pos, wide.inputs["Vector"])
+            tall, sharp = t_.outputs["Fac"], n_.new("ShaderNodeMapRange")
+            sharp.inputs["From Min"].default_value, sharp.inputs["From Max"].default_value = 0.35, 0.65
+            l_.new(mix("FLOAT", t_.outputs["Fac"], wide.outputs["Fac"], 0.55), sharp.inputs["Value"])
+            fac = sharp.outputs["Result"]
+        return mix("RGBA", hexc(c1), hexc(c2), fac), rough, tall, high
+
+    colour = rough = high = None
+    for n in layers:
+        c_, r_, t_, h_ = look(n)
+        scaled = n_.new("ShaderNodeMath")
+        scaled.operation = "MULTIPLY"
+        l_.new(t_, scaled.inputs[0])
+        scaled.inputs[1].default_value = h_
+        if colour is None:
+            colour, rough, high = c_, r_, scaled.outputs["Value"]
+            continue
+        colour, rough = mix("RGBA", colour, c_, socks[n]), mix("FLOAT", rough, r_, socks[n])
+        high = mix("FLOAT", high, scaled.outputs["Value"], socks[n])
+    b_ = n_["Principled BSDF"]
+    l_.new(mix("RGBA", ca.outputs["Color"], colour, socks["near"]), b_.inputs["Base Color"])
+    l_.new(mix("FLOAT", 0.95, rough, socks["near"]), b_.inputs["Roughness"])
+    bump = n_.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = 1.0           # the heights above are already metres
+    l_.new(socks["near"], bump.inputs["Strength"])
+    l_.new(high, bump.inputs["Height"])
+    l_.new(bump.outputs["Normal"], b_.inputs["Normal"])
+
+
 if hasattr(me, "shade_smooth"):
     me.shade_smooth()
 terrain = link(bpy.data.objects.new("Terrain", me), c_ground, tmat)
 tag(terrain, {"source": T.get("source", "spec.json terrain"), "generated": True})
+if NEAR:
+    ground_nodes(nt, NEAR)
+    tag(terrain, {"near_source": NEAR.get("source", "")})
 
 # sea at z = 0. An inland place sets spec["sea"] = false; the water material stays for rivers
 wm = principled("sea", PALETTE["water"][0], 0.22)
@@ -2676,7 +2812,7 @@ for c in spec["cameras"]:
     if c.get("keys"):                                 # a still of a keyed camera is its first key
         c = dict(c, **keyed_at(c, fields, c["keys"][0]["frame"]))
     cd = bpy.data.cameras.new(c["name"])
-    cd.clip_start, cd.clip_end = 1.0, 120000.0
+    cd.clip_start, cd.clip_end = 0.05 if NEAR else 1.0, 120000.0
     if "ortho_scale" in c:
         cd.type = "ORTHO"
         cd.ortho_scale = c["ortho_scale"]
@@ -2967,7 +3103,7 @@ if RENDER:
         scene.camera = co
         set_eye(*eye)
         scene.render.stamp_note_text = co.name[4:] + (
-            "  ·  eye %.1f m  ·  %s" % (cs["eye_m"], cs["serves"]) if "eye_m" in cs else "")
+            "  ·  eye %.1f m  ·  %s" % (cs["eye_m"], cs.get("serves", "")) if "eye_m" in cs else "")
         for frame in (range(FRAMES[0], FRAMES[1] + 1) if FRAMES else (None,)):
             stem = os.path.join(OUT, "render_%s" % safe_name(co.name[4:]))
             if frame is not None:

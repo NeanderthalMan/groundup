@@ -46,6 +46,21 @@ where ground turns to `cliff_rock`), `plot` (`[w, d]` of a field plot in metres)
 colours for field plots), `fields` (`[low_m, high_m]` band where plots appear, or `null` for no
 fields), `land_zones` (zone ids the height colouring applies to).
 
+`near` (optional, kit v8) is the same ground refined toward the cameras, written by
+`site_ground.refine`. It replaces the grid's mesh; the grid stays in the job, since the land
+colouring is read from it. One mesh with no seams: cells split in four toward the camera's path, and
+a cell beside a smaller one has that one's corner in its outline.
+
+| Key | Meaning |
+|---|---|
+| `verts`, `loops`, `sizes` | files: float32 `[e, n, z]` a vertex; int32 vertex indices, face after face; uint8 corners a face (4 to 8) |
+| `layers`, `layer_names` | file of uint8 shares, 255 being all, one row a vertex: `soil`, `grass`, `scree`, `rock`, `wet`, `silt`, `wear` (over the rest), and `near`, which fades the ground's materials into the land colouring with distance |
+| `materials` | optional `{layer: key}`: paint a layer with a `pbr` or `palette` material instead of the built-in look |
+| `params`, `counts`, `moved`, `cameras`, `sha256`, `source` | how it was made: the finest cell and its share of the distance, how many scattered things were moved onto it, and each camera's least height over it |
+
+Relief down to the finest cell (0.1 m by default) is in the mesh. Finer grain, a few centimetres
+high at most, is bump shading. With `near` a camera sees from 5 cm; without it, from 1 m.
+
 ## palette, metallic
 
 `palette`: `{"name": ["#rrggbb", roughness]}`, added to or replacing the built-in materials.

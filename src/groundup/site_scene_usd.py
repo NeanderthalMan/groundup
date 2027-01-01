@@ -505,7 +505,7 @@ class Exporter:
         H, Z = self.job.floats(T["heights"]), self.job.bytes(T["zones"])
         if len(H) != nu * nv or len(Z) != nu * nv:
             raise UsdExportError("the terrain grid is not %d x %d" % (nu, nv))
-        pts = []
+        near, pts = T.get("near"), []
         for i in range(nu):
             u = T["u0"] + i * T["step"]
             for j in range(nv):
@@ -514,6 +514,23 @@ class Exporter:
         faces = [(a, a + nv, a + nv + 1, a + 1) for i in range(nu - 1) for a in range(i * nv, i * nv + nv - 1)]
         if ue * vn - un * ve < 0:
             faces = [tuple(reversed(f)) for f in faces]
+        zone = list(Z)
+        if near:
+            # the refined mesh stands for the whole grid; a vertex takes its nearest grid corner's zone
+            det, V = ue * vn - un * ve, self.job.floats(near["verts"])
+            L, S = array.array("i"), self.job.bytes(near["sizes"])
+            with open(self.job.file(near["loops"]), "rb") as fh:
+                L.frombytes(fh.read())
+            if sys.byteorder == "big":
+                L.byteswap()
+            pts = [(V[k], V[k + 1], V[k + 2]) for k in range(0, len(V), 3)]
+            at, faces = 0, []
+            for n in S:
+                faces.append(tuple(L[at:at + n]))
+                at += n
+            cell = lambda x, n: min(n - 1, max(0, int(round(x))))
+            zone = [Z[cell(((e * vn - n * ve) / det - T["u0"]) / T["step"], nu) * nv
+                      + cell(((n * ue - e * un) / det - T["v0"]) / T["step"], nv)] for e, n, _ in pts]
         ground = self.scope("/World/Ground")
         zones = [linear(c) for c in T.get("shading", {}).get("zones", ZONES)]
         tm = put_material(self.stage, self.child("/World/Materials", "terrain"), zones[0], 0.95)
@@ -527,8 +544,14 @@ class Exporter:
                       dem=T.get("dem"), generated=True)
         api = UsdGeom.PrimvarsAPI(t)
         api.CreatePrimvar("displayColor", Sdf.ValueTypeNames.Color3fArray, UsdGeom.Tokens.vertex).Set(
-            Vt.Vec3fArray([Gf.Vec3f(*zones[z]) for z in Z]))
-        api.CreatePrimvar("zone", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(Vt.IntArray(list(Z)))
+            Vt.Vec3fArray([Gf.Vec3f(*zones[z]) for z in zone]))
+        api.CreatePrimvar("zone", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(Vt.IntArray(zone))
+        if near:                                       # what the ground is made of, a share a vertex
+            names, W = near["layer_names"], self.job.bytes(near["layers"])
+            for k, name in enumerate(names):
+                api.CreatePrimvar("ground_" + name, Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.vertex).Set(
+                    Vt.FloatArray([b / 255.0 for b in W[k::len(names)]]))
+            note(t.GetPrim(), T, T.get("dem"), dem=T.get("dem"), generated=True, name="Terrain", near_source=near.get("source"))
         if self.spec.get("sea", True):
             r = 1.1 * (max(abs(p[0]) for p in pts) + 2000)
             self.mesh(ground, self.spec["meta"].get("sea_name", "Sea"),
@@ -845,7 +868,7 @@ class Exporter:
             cam = UsdGeom.Camera.Define(self.stage, self.child(top, c["name"]))
             ortho = "ortho_scale" in c
             cam.CreateProjectionAttr(UsdGeom.Tokens.orthographic if ortho else UsdGeom.Tokens.perspective)
-            cam.CreateClippingRangeAttr(Gf.Vec2f(1.0, 120000.0))
+            cam.CreateClippingRangeAttr(Gf.Vec2f(0.05 if self.spec["terrain"].get("near") else 1.0, 120000.0))
             op, big = cam.AddTransformOp(), float(max(w, h))
             wide, tall, lens = cam.CreateHorizontalApertureAttr(), cam.CreateVerticalApertureAttr(), cam.CreateFocalLengthAttr()
             for t, f in self.samples(c):
