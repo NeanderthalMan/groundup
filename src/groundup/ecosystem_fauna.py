@@ -414,6 +414,83 @@ def write(out_dir, res, provenance=None, sources=None, notes=None):
     return man["fauna"]
 
 
+# ── guides: the same answer as geometry ──────────────────────────────────────────────────
+
+def outlines(mask):
+    """The closed rings round a boolean grid's true cells, as (row, col) cell corners: outer rings
+    run anticlockwise seen with rows going up, holes clockwise. Straight runs keep only their
+    ends. Cells that touch at a corner alone are separate, and a ring may touch itself there."""
+    m = np.pad(np.asarray(mask, bool), 1)
+    nxt = {}
+    for j, i in zip(*np.nonzero(m)):
+        j, i = int(j), int(i)
+        for (dj, di), a, b in (((-1, 0), (j, i), (j, i + 1)), ((0, 1), (j, i + 1), (j + 1, i + 1)),
+                               ((1, 0), (j + 1, i + 1), (j + 1, i)), ((0, -1), (j + 1, i), (j, i))):
+            if not m[j + dj, i + di]:
+                nxt.setdefault(a, []).append(b)
+    rings = []
+    while nxt:
+        start = min(nxt)
+        ring, at, came = [], start, None
+        while True:
+            outs = nxt[at]
+            if came is not None and len(outs) > 1:          # a corner two cells share: turn left, staying on one
+                d = (at[0] - came[0], at[1] - came[1])
+                outs.sort(key=lambda b: (b[0] - at[0], b[1] - at[1]) != (d[1], -d[0]))
+            b = outs.pop(0)
+            if not outs:
+                del nxt[at]
+            ring.append(at)
+            came, at = at, b
+            if at == start:
+                break
+        n = len(ring)
+        keep = [ring[k] for k in range(n)
+                if (ring[k][0] - ring[k - 1][0], ring[k][1] - ring[k - 1][1])
+                != (ring[(k + 1) % n][0] - ring[k][0], ring[(k + 1) % n][1] - ring[k][1])]
+        rings.append([(j - 1, i - 1) for j, i in keep])
+    return rings
+
+
+def guides(res, step, x0, y0, to_en=None, height=None, min_ha=1.0):
+    """The run as points, curves and polygons for whoever animates the animals. ``to_en(u, v)``
+    gives the scene's east and north for the grid's own metres (default: the same), ``height(u, v)``
+    the ground there (default 0). Patches under ``min_ha`` are left out of the ranges.
+
+        paths     [{"points": [[e, n, z]...], "traffic": [...], "length_m"}] from grazing to water,
+                  traffic being how many of the paths share each point
+        water     [[e, n, z]...]
+        ranges    {"horse_range" | "wolf_ground": [[[e, n, z]...]...]}, closed rings; a ring that
+                  runs clockwise is a hole
+        counts    of each, the same numbers ``figures`` gives
+    """
+    to_en, height = to_en or (lambda u, v: (u, v)), height or (lambda u, v: 0.0)
+
+    def at(j, i):                                            # a cell's centre; x0, y0 is cell 0's
+        u, v = x0 + i * step, y0 + j * step
+        return [round(float(c), 3) for c in (*to_en(u, v), height(u, v))]
+    few = int(math.ceil(min_ha * 1e4 / (step * step)))
+    g = {"paths": [{"points": [at(j, i) for j, i in pa], "traffic": [int(res["horse_paths"][j, i]) for j, i in pa],
+                    "length_m": round(ln, 1)} for pa, ln in zip(res["paths"], res["lengths"])],
+         "water": [at(j, i) for j, i in res["points"]],
+         "ranges": {k: [[at(j - 0.5, i - 0.5) for j, i in ring]
+                        for ring in outlines(_drop_small(res[k] > 0.5, few))] for k in ("horse_range", "wolf_ground")}}
+    g["counts"] = dict({k: len(v) for k, v in g["ranges"].items()}, paths=len(g["paths"]), water_points=len(g["water"]))
+    return g
+
+
+def write_guides(job_dir, spec, g, source):
+    """Put ``guides`` into a site-kit job: JOB_DIR/guides.json, named by spec["guides"]. They are
+    for reading (the USD export writes them as guide prims); nothing renders them."""
+    import hashlib
+    b = json.dumps(g, sort_keys=True).encode()
+    with open(os.path.join(job_dir, "guides.json"), "wb") as fh:
+        fh.write(b)
+    spec["guides"] = {"file": "guides.json", "sha256": hashlib.sha256(b).hexdigest(), "counts": g["counts"],
+                      "source": source}
+    return spec["guides"]
+
+
 # ── the sheet ────────────────────────────────────────────────────────────────────────────
 
 def sheet(path, z, eco, res, step, table, title="", panel_px=640):

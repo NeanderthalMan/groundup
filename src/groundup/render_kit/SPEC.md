@@ -333,6 +333,12 @@ by parent object, and the kit parents nothing, so today it names the same things
 A fill class or scatter kind is one object, so its houses or trees share one matte.
 : `false` for an inland place, with no sea plane. Default true.
 
+## guides
+
+`{"file": "guides.json", "sha256", "counts", "source"}`: where the site's animals range, walk and
+drink, written by `ecosystem_fauna.write_guides`. Nothing renders them. The USD export writes them
+under `/World/Guides` with purpose `guide`, for whoever animates the animals.
+
 ## Outputs
 
 In `--out` (or the job folder): the .blend, `render_<camera>.png` per camera (camera names

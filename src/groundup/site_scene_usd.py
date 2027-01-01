@@ -15,6 +15,7 @@ needs only the ``usd-core`` package (``pip install "groundup[usd]"``), not Blend
     /World/Economy     tracks, and one PointInstancer per layer
     /World/Banks       one PointInstancer over the baked banks
     /World/Air         smoke and haze as Volumes over their .vdb files, fires as SphereLights
+    /World/Guides      where the animals go (trails, ranges, water): purpose guide, never rendered
     /World/Cameras, /World/Lights, /World/Materials
 
 A library model is converted once from its .glb to DIR/models/<name>.usdc, in its own metres, and
@@ -494,6 +495,7 @@ class Exporter:
         self.cameras()
         self.lights()
         self.air()
+        self.guides()
         self.stage.GetRootLayer().Save()
         return self.path
 
@@ -937,6 +939,50 @@ class Exporter:
                 power.Set(watts / math.pi * rules["fire_level"](f, (t or 0) / float(fps)),
                           Usd.TimeCode.Default() if t is None else Usd.TimeCode(t))
             note(li.GetPrim(), f, name=f["name"], lumens=f["lumens"], ember_m=f["ember_m"] or None)
+
+
+    def guides(self):
+        """ecosystem_fauna's trails, ranges and watering points, as prims of purpose ``guide``."""
+        entry = self.spec.get("guides")
+        if not entry:
+            return
+        with open(self.job.file(entry["file"]), encoding="utf-8") as fh:
+            g = json.load(fh)
+        top = UsdGeom.Scope.Define(self.stage, "/World/Guides")
+        top.CreatePurposeAttr(UsdGeom.Tokens.guide)          # every prim below inherits it
+        note(top.GetPrim(), entry, counts=g["counts"])
+
+        def curves(name, lines, closed, width, colour):
+            c = UsdGeom.BasisCurves.Define(self.stage, "/World/Guides/" + name)
+            c.CreateTypeAttr(UsdGeom.Tokens.linear)
+            c.CreateWrapAttr(UsdGeom.Tokens.periodic if closed else UsdGeom.Tokens.nonperiodic)
+            c.CreateCurveVertexCountsAttr([len(x) for x in lines])
+            pts = points_of([p for x in lines for p in x])
+            c.CreatePointsAttr(pts)
+            c.CreateExtentAttr(UsdGeom.PointBased.ComputeExtent(pts))
+            c.CreateWidthsAttr([width])
+            c.SetWidthsInterpolation(UsdGeom.Tokens.constant)
+            c.CreateDisplayColorAttr([Gf.Vec3f(*linear(colour))])
+            note(c.GetPrim(), entry, name=name, count=len(lines))
+            return c
+        # a path of one point starts on the water: a curve needs two
+        paths = [dict(p, points=p["points"] * 2, traffic=p["traffic"] * 2) if len(p["points"]) == 1 else p
+                 for p in g["paths"]]
+        if paths:
+            c = curves("Trails", [p["points"] for p in paths], False, 1.0, "#8c4019")
+            api = UsdGeom.PrimvarsAPI(c)
+            api.CreatePrimvar("traffic", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(
+                [t for p in paths for t in p["traffic"]])
+            api.CreatePrimvar("lengthM", Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.uniform).Set(
+                [float(p["length_m"]) for p in paths])
+        for name, colour in (("horse_range", "#f2bf33"), ("wolf_ground", "#bf0099")):
+            if g["ranges"].get(name):
+                curves(name, g["ranges"][name], True, 2.0, colour)
+        for p in g["water"]:
+            x = UsdGeom.Xform.Define(self.stage, self.child("/World/Guides/Water", "Point"))
+            x.AddTranslateOp().Set(Gf.Vec3d(*p))
+        if g["water"]:
+            note(UsdGeom.Scope.Define(self.stage, "/World/Guides/Water").GetPrim(), entry, count=len(g["water"]))
 
 
 def look(eye, target):

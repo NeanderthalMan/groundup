@@ -28,6 +28,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import sites as S  # noqa: E402  (also puts the library on sys.path)
+import ecosystem_fauna as EF  # noqa: E402
 import ecosystem_kit as X  # noqa: E402
 import erosion_kit as EK  # noqa: E402
 import site_scene_kit as K  # noqa: E402
@@ -83,6 +84,11 @@ def build(name, out_root, render=False, sheets=True, log=print):
     log("[site] %s ecosystem: %s; community sha %s" % (
         name, ", ".join("%s %.0f ha" % (k, v) for k, v in ha.items() if v >= 1),
         eman["fields"]["community"]["sha256"][:12]))
+
+    fauna = EF.run(er, {k: res[k] for k in ("community", "cover", "aet", "saturated")}, step, table)
+    EF.write(os.path.join(out, "ecosystem"), fauna, {"tool": "examples/build_site.py"})
+    log("[site] %s fauna: %s ha of horse range, %d watering points, %d paths" % (
+        name, fauna["figures"]["horse_range_ha"], fauna["figures"]["water_points"], fauna["figures"]["paths"]))
 
     # 3. the scene spec
     sc = os.path.join(out, "scene")
@@ -160,6 +166,9 @@ def build(name, out_root, render=False, sheets=True, log=print):
         "render": {"engine": "CYCLES", "samples": 12, "resolution": [960, 540], "stamp": True,
                    "contact_sheet": False},
     }
+    ground = lambda u, v: z[min(ny - 1, max(0, int(round((v - y0) / step)))), min(nx - 1, max(0, int(round((u - x0) / step))))]
+    EF.write_guides(sc, spec, EF.guides(fauna, step, x0, y0, height=ground),
+                    "GENERATED: ecosystem_fauna on this site's ecosystem run")
     K.resolve_sun(spec, ctx)                                 # a dated sun takes the site's latitude and orbit
     with open(os.path.join(sc, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=1, sort_keys=True)

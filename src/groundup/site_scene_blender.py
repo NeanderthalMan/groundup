@@ -1187,12 +1187,12 @@ def fire_config(spec):
 
 
 def fire_level(fire, seconds):
-    """How bright a fire stands at a time, about 1: five sines between 1 and 6 Hz, their rates and
+    """How bright a fire stands at a time, about 1: five sines between 1 and 5 Hz, their rates and
     phases from its seed, so it never repeats within a shot and never jumps."""
     def rnd(k):
         x = math.sin(fire["seed"] * 12.9898 + k * 78.233) * 43758.5453
         return x - math.floor(x)
-    n = sum(math.sin(2 * math.pi * ((1.0 + 5.0 * rnd(k)) * seconds + rnd(k + 9))) / (1 + k) for k in range(5))
+    n = sum(math.sin(2 * math.pi * ((1.0 + 4.0 * rnd(k)) * seconds + rnd(k + 9))) / (1 + k) for k in range(5))
     return 1.0 + fire["flicker"] * n / (1 + 1 / 2 + 1 / 3 + 1 / 4 + 1 / 5)
 
 
