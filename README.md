@@ -19,6 +19,7 @@ MIT licence. Python 3.10 or newer.
 | Plant library | `proclib*.py`, `species/`, `presets/`: Infinigen-based bakes, seasonal variants, states (burnt, coppice, stump, windthrown, ash-dusted, salt-killed), tangled banks, reference-photo sheets | Infinigen to bake; plain Python to plan |
 | Scene | `site_scene_kit` (the spec side: terrain, fill, scatter, economy, cameras, parameters) and `site_scene_blender` (the Blender side); `interior_scene_kit` / `interior_scene_blender` and `data/interior_viewer.html` for walkable interiors; `site_look` for look plugins | plain Python, then Blender |
 | Assets | `polyhaven`, `ambientcg` (CC0 skies and PBR materials, pinned by sha256), `clips` (licensed Commons video), `meshes` (the licence gate for pinned meshes) | network to fetch |
+| USD export | `site_scene_usd`: a scene job as an OpenUSD stage, with instancers, model variants and provenance | `usd-core` (`pip install "groundup[usd]"`) |
 | Render kit | `render_kit/`: the standalone job format (`SPEC.md`) and an example job for `site_scene_blender.py` | Blender |
 
 The modules sit flat in `src/groundup/` and import each other by bare name, because Blender runs

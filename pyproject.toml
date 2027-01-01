@@ -20,7 +20,9 @@ images = ["pillow>=10"]
 fastscape = ["fastscapelib==0.3.0"]
 landlab = ["landlab==2.12.0"]
 climate = ["netCDF4"]
-test = ["numpy>=1.26", "pillow>=10"]
+# the OpenUSD export (site_scene_usd.py)
+usd = ["usd-core>=24.5"]
+test = ["numpy>=1.26", "pillow>=10", "usd-core>=24.5"]
 
 [project.urls]
 Repository = "https://github.com/NeanderthalMan/groundup"
