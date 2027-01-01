@@ -68,6 +68,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -454,6 +455,32 @@ SCATTER_KINDS = {
     # the ecosystem layer's alder-willow carr, on the broadleaf prototype
     "alder": ("trees", "broadleaf", "bark", "broadleaf", {"crown": 0.25, "trunk": 0.1}, 0.5),
     "willow": ("trees", "broadleaf", "bark", "olive_leaf", {"crown": 0.15, "trunk": 0.12}, 0.9),
+    # a lived-in street and its workshops (kit v8), placed by ScatterOut.prop at PROP_SIZES
+    "anvil": ("clutter", "anvil", "log", "slag", {}, None),
+    "bellows": ("clutter", "bellows", "timber", "hide", {}, None),
+    "quench_trough": ("clutter", "trough", "wet_timber", "water", {}, None),
+    "barrel": ("clutter", "barrel", "timber", "slag", {}, None),
+    "basket": ("clutter", "basket", "reed", "chaff", {}, None),
+    "pot": ("clutter", "pot", "clay", "charcoal", {}, None),
+    "bench": ("clutter", "bench", "timber", "timber", {}, None),
+    "hanging_cloth": ("clutter", "hanging_cloth", "timber", "linen", {}, None),
+    "charcoal_heap": ("clutter", "heap", "charcoal", "charcoal", {"lumps": 110, "size": 0.6}, None),
+    "ore_heap": ("clutter", "heap", "iron_red", "iron_red", {"lumps": 70, "seed": 2}, None),
+    "slag_heap": ("clutter", "heap", "slag", "slag", {"lumps": 55, "size": 1.3, "seed": 3}, None),
+    "street_cart": ("clutter", "cart", "timber", "chaff", {}, None),
+    "street_fence": ("clutter", "fence_run", "timber", "timber", {"posts": 2}, None),
+    "woodpile": ("clutter", "log_pile", "log", "log", {}, None),
+}
+# What ScatterOut.prop draws each at: (w, d, h) in metres, the least and the most. GENERATED, from
+# what each has to do: an anvil's face at the knuckles of a standing smith, a bench at knee height.
+PROP_SIZES = {
+    "anvil": ((0.55, 0.32, 0.72), (0.75, 0.42, 0.85)), "bellows": ((1.4, 0.7, 0.9), (1.9, 0.95, 1.15)),
+    "quench_trough": ((1.0, 0.45, 0.5), (1.6, 0.6, 0.65)), "barrel": ((0.55, 0.55, 0.75), (0.7, 0.7, 0.95)),
+    "basket": ((0.35, 0.35, 0.3), (0.6, 0.6, 0.5)), "pot": ((0.22, 0.22, 0.28), (0.5, 0.5, 0.65)),
+    "bench": ((1.2, 0.3, 0.42), (2.0, 0.38, 0.48)), "hanging_cloth": ((2.6, 0.25, 1.8), (4.2, 0.3, 2.1)),
+    "charcoal_heap": ((1.0, 0.9, 0.35), (2.2, 1.9, 0.8)), "ore_heap": ((0.8, 0.7, 0.3), (1.8, 1.5, 0.65)),
+    "slag_heap": ((0.9, 0.8, 0.25), (2.4, 2.0, 0.7)), "street_cart": ((2.0, 1.1, 1.2), (2.6, 1.35, 1.5)),
+    "street_fence": ((1.8, 0.1, 0.9), (2.4, 0.12, 1.15)), "woodpile": ((1.2, 0.7, 0.6), (2.2, 1.1, 1.0)),
 }
 AFLOAT_KINDS = ("hull_moored", "hull_afloat")    # what check_scatter holds to water
 
@@ -559,6 +586,62 @@ class ScatterOut:
         self.count = [0] * len(self.kinds)
         ue, un, ve, vn = axes
         self._axis = lambda a, b: (a * ue + b * ve, a * un + b * vn)
+        self.meshes = {}                     # kinds drawn from a pinned mesh: name -> (layer, library entry, size)
+
+    def layer_of(self, kind):
+        return self.meshes[kind][0] if kind in self.meshes else SCATTER_KINDS[kind][0]
+
+    def mesh_kind(self, name, asset, out_dir, layer="clutter", root=None):
+        """Add a kind drawn from a premade mesh (.glb or .obj), through the licence gate of meshes.py.
+
+        ``asset`` is ``{"path", "licence"}``, the path as that module has it: relative to the caller's
+        project, with its ``.md`` sidecar beside it. A licence that does not allow a commercial
+        release, a sidecar that disagrees, or bytes that are not the pinned ones raise MeshError and
+        stop the build. The mesh is copied into the job, and its sha256, licence and credit go on
+        the kind. Place it with ``place``. Returns its size in metres, (w, d, h)."""
+        import meshes
+        if name in self.index:
+            raise ValueError("there is already a scatter kind %r" % name)
+        if layer not in SCATTER_LAYERS:
+            raise ValueError("no scatter layer %r (known: %s)" % (layer, ", ".join(SCATTER_LAYERS)))
+        bad = meshes.licence_problems(asset, root)
+        if bad:
+            raise meshes.MeshError("; ".join(bad))
+        src, sha = meshes.fetch(asset["path"], root)
+        side = meshes.sidecar(asset["path"], root)
+        stem, ext = os.path.splitext(os.path.basename(asset["path"]))
+        rel = "meshes/%s-%s.glb" % (re.sub(r"[^A-Za-z0-9_-]+", "_", stem), sha[:12])
+        os.makedirs(os.path.join(out_dir, "meshes"), exist_ok=True)
+        if ext.lower() == ".glb":
+            shutil.copyfile(src, os.path.join(out_dir, rel))
+        elif ext.lower() == ".obj":
+            write_glb(os.path.join(out_dir, rel), *meshes.read_obj(src))
+        else:
+            raise meshes.MeshError("%s: a scatter kind takes a .glb or an .obj" % asset["path"])
+        size = glb_size(os.path.join(out_dir, rel))
+        entry = {"preset": "mesh_" + name, "files": [rel], "paint": "own", "id": asset["path"], "sha256": sha,
+                 "licence": asset["licence"], "credit": side.get("attribution"), "page": side.get("source_url") or side.get("url"),
+                 "source": "a premade mesh, pinned by sha256 and admitted by meshes.py"}
+        self.meshes[name] = (layer, {k: v for k, v in entry.items() if v}, size)
+        self.index[name] = len(self.kinds)
+        self.kinds.append(name)
+        self.count.append(0)
+        if len(self.kinds) > 256:
+            raise ValueError("a job holds 256 scatter kinds at most")
+        return size
+
+    def place(self, kind, u, v, z, tu=1.0, tv=0.0, height=None):
+        """Stand a mesh kind at its own size, or at ``height`` metres tall in its own proportions."""
+        w, d, h = self.meshes[kind][2]
+        k = (height / h) if height else 1.0
+        return self.add(kind, u, v, z, w * k, d * k, h * k, tu, tv)
+
+    def prop(self, kind, u, v, z, rnd, tu=1.0, tv=0.0, sink=0.02):
+        """Stand a street or workshop prop at a size drawn from PROP_SIZES."""
+        lo, hi = PROP_SIZES[kind]
+        t = rnd.random()
+        w, d, h = (a + (b - a) * min(1.0, max(0.0, t + rnd.uniform(-0.15, 0.15))) for a, b in zip(lo, hi))
+        return self.add(kind, u, v, z - sink, w, d, h + sink, tu, tv)
 
     def on(self, layer):
         return layer in self.layers
@@ -567,7 +650,7 @@ class ScatterOut:
         """One item standing at plan (u, v) on z, w along the plan direction (tu, tv), d across
         it, h tall; ``roll`` (radians) heels it about its own length (a hull on a beach).
         Returns False when its layer is off."""
-        if SCATTER_KINDS[kind][0] not in self.layers:
+        if self.layer_of(kind) not in self.layers:
             return False
         e, n = self.uv_to_en(u, v)
         ax, ay = self._axis(tu, tv)
@@ -639,7 +722,9 @@ class ScatterOut:
             if blocked and blocked(x, y, 1.5):
                 continue
             z = z_fn(x, y)
-            if kind == "rack":
+            if kind in PROP_SIZES:
+                ok = self.prop(kind, x, y, z, rnd, tu, tv)
+            elif kind == "rack":
                 L = rnd.uniform(2.5, 4.0)
                 ok = self.add("rack", x, y, z - 0.1, L, rnd.uniform(0.8, 1.2), rnd.uniform(1.6, 2.0) + 0.1, tu, tv)
             elif kind == "stone_stack":
@@ -659,6 +744,10 @@ class ScatterOut:
             self.kind.tofile(fh)
         kinds = []
         for i, k in enumerate(self.kinds):
+            if k in self.meshes:
+                kinds.append({"name": k, "layer": self.meshes[k][0], "shape": "box", "material": "timber",
+                              "material2": "timber", "params": {}, "count": self.count[i], "library": self.meshes[k][1]})
+                continue
             layer, shape, m1, m2, params, _aspect = SCATTER_KINDS[k]
             kinds.append({"name": k, "layer": layer, "shape": shape, "material": m1,
                           "material2": m2, "params": params, "count": self.count[i]})
@@ -669,6 +758,63 @@ class ScatterOut:
                 "layers": {L: (L in self.layers) for L in SCATTER_LAYERS},
                 "band": self.band, "band_source": BANDS[self.band]["source"] if self.band else None,
                 "seed": seed, "source": source, "generated": True}
+
+
+def write_glb(path, verts, faces):
+    """A plain .glb of one mesh from z-up vertices in metres and polygon faces."""
+    pos = array.array("f", (c for x, y, z in verts for c in (x, z, -y)))
+    idx = array.array("I", (i for f in faces for k in range(1, len(f) - 1) for i in (f[0], f[k], f[k + 1])))
+    if sys.byteorder == "big":
+        pos.byteswap(), idx.byteswap()
+    a, b = pos.tobytes(), idx.tobytes()
+    cols = [[v[0] for v in verts], [v[2] for v in verts], [-v[1] for v in verts]]
+    low, high = [array.array("f", [m(c) for c in cols]).tolist() for m in (min, max)]
+    head = json.dumps({"asset": {"version": "2.0", "generator": "groundup"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                       "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+                       "buffers": [{"byteLength": len(a) + len(b)}],
+                       "bufferViews": [{"buffer": 0, "byteLength": len(a)}, {"buffer": 0, "byteOffset": len(a), "byteLength": len(b)}],
+                       "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(verts), "type": "VEC3", "min": low, "max": high},
+                                     {"bufferView": 1, "componentType": 5125, "count": len(idx), "type": "SCALAR"}]}).encode()
+    head += b" " * (-len(head) % 4)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<4sII", b"glTF", 2, 28 + len(head) + len(a) + len(b)))
+        fh.write(struct.pack("<I4s", len(head), b"JSON") + head + struct.pack("<I4s", len(a) + len(b), b"BIN\0") + a + b)
+
+
+def glb_size(path):
+    """(w, d, h) in metres of a .glb's default scene, z up, from its accessors' bounds."""
+    with open(path, "rb") as fh:
+        magic, _, _ = struct.unpack("<4sII", fh.read(12))
+        if magic != b"glTF":
+            raise ValueError("%s is not a .glb" % path)
+        g = json.loads(fh.read(struct.unpack("<I4s", fh.read(8))[0]))
+    pts = []
+
+    def local(n):
+        if "matrix" in n:
+            m = n["matrix"]
+            return lambda p: tuple(sum(m[4 * c + r] * p[c] for c in range(3)) + m[12 + r] for r in range(3))
+        (x, y, z, w), s, t = n.get("rotation", (0, 0, 0, 1)), n.get("scale", (1, 1, 1)), n.get("translation", (0, 0, 0))
+        R = ((1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)), (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)),
+             (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)))
+        return lambda p: tuple(sum(R[r][c] * s[c] * p[c] for c in range(3)) + t[r] for r in range(3))
+
+    def walk(i, up):
+        n = g["nodes"][i]
+        here = local(n)
+        both = lambda p: up(here(p))
+        if "mesh" in n:
+            for pr in g["meshes"][n["mesh"]]["primitives"]:
+                a = g["accessors"][pr["attributes"]["POSITION"]]
+                pts.extend(both((x, y, z)) for x in (a["min"][0], a["max"][0]) for y in (a["min"][1], a["max"][1]) for z in (a["min"][2], a["max"][2]))
+        for c in n.get("children", []):
+            walk(c, both)
+    for r in g["scenes"][g.get("scene", 0)]["nodes"]:
+        walk(r, lambda p: p)
+    if not pts:
+        raise ValueError("%s holds no mesh" % path)
+    x, y, z = (max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3))
+    return x, z, y
 
 
 PROCLIB_DIR = "proclib"     # where proclib_attach copies a kind's models inside the job folder

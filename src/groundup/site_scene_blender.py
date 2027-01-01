@@ -946,6 +946,143 @@ def _humped_bridge(p, xs, under):
     return v, f, s
 
 
+# ── street and workshop props (v8): shares only, like every scatter prototype ──
+def _proto_heap(p):
+    """A heap of lumps: a low uneven cone with ``lumps`` pieces half sunk in it. ``seed`` picks which."""
+    seed, n, m = int(p.get("seed", 1)), 14, int(p.get("lumps", 60))
+    rnd = lambda k: (math.sin(seed * 12.9898 + k * 78.233) * 43758.5453) % 1.0
+    top = lambda r: .74 * (1 - r) ** 1.15                        # the cone's height at a share of its radius
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(.94, 0), (.72, top(.76)), (.45, top(.48)), (.2, top(.22)), (0, .7)], n, 0)
+    for k in range(m):
+        r, a, big = .9 * math.sqrt(rnd(3 * k)), 2 * math.pi * rnd(3 * k + 1), (.05 + .07 * rnd(3 * k + 2)) * float(p.get("size", 1.0))
+        cx, cy, cz = .5 * r * math.cos(a) * .93, .5 * r * math.sin(a) * .93, top(r)
+        t, b, f0 = a + 6 * rnd(k + 500), len(v), len(f)
+        pts = [(big * math.cos(t + j * math.pi / 2) * (.7 + .6 * rnd(5 * k + j)), big * math.sin(t + j * math.pi / 2) * (.7 + .6 * rnd(5 * k + j + 9)), 0) for j in range(4)]
+        for x, y, z in pts + [(0, 0, 1.5 * big), (0, 0, -1.5 * big)]:
+            v.append((max(-.5, min(.5, cx + x)), 0, max(-.5, min(.5, cy + y)), 0, max(0.0, min(1.0, cz + z)), 0))
+        for j in range(4):
+            i = (j + 1) % 4
+            f += [(b + j, b + i, b + 4), (b + i, b + j, b + 5)]
+            s += [1, 1]
+        _orient(v, f, s, f0)
+    return v, f, s
+
+
+def _proto_anvil(p):
+    """An anvil (slot 1) on its stump: a foot, a waist, a face and a tapering horn along +w."""
+    v, f, s = [], [], []
+    _lathe_at(v, f, s, [(1, 0), (.94, .5), (.97, .58)], 10, 0, -.06, 0, .62, 1.0)
+    for x0, x1, y, z0, z1 in ((-.3, .18, .26, .58, .66), (-.2, .08, .15, .66, .8), (-.36, .2, .2, .8, 1.0)):
+        _closed_box(v, f, s, (x0, 0), (x1, 0), (-y, 0), (y, 0), (z0, 0), (z1, 0), 1)
+    _prism(v, f, s, [(.2, 0, y, 0, z, 0) for y, z in ((-.2, .84), (.2, .84), (.2, 1), (-.2, 1))],
+           [(.5, 0, y, 0, z, 0) for y, z in ((-.03, .96), (.03, .96), (.03, 1), (-.03, 1))], 1)
+    return v, f, s
+
+
+def _proto_bellows(p):
+    """A forge bellows on its frame: two boards (slot 0) hinged at the nozzle, pleated hide between (slot 1)."""
+    v, f, s = [], [], []
+    for x in (-.42, .1):
+        for y in (-.4, .4):
+            _closed_box(v, f, s, (x - .04, 0), (x + .04, 0), (y - .06, 0), (y + .06, 0), (0, 0), (.5, 0), 0)
+    _closed_box(v, f, s, (-.5, 0), (.22, 0), (-.5, 0), (.5, 0), (.45, 0), (.52, 0), 0)
+    n = max(1, int(p.get("pleats", 4)))
+    for k in range(2 * n):                                     # each pleat goes out and in again
+        a, b = k / (2.0 * n), (k + 1) / (2.0 * n)
+        ya, yb = ((.36, .46) if k % 2 == 0 else (.46, .36))
+        ring = lambda t, y: [(-.46, 0, -y, 0, .52 + .4 * t, 0), (-.46, 0, y, 0, .52 + .4 * t, 0),
+                             (.2, 0, y * .5, 0, .52 + .1 * t, 0), (.2, 0, -y * .5, 0, .52 + .1 * t, 0)]
+        _prism(v, f, s, ring(a, ya), ring(b, yb), 1)
+    _prism(v, f, s, [(-.5, 0, -.5, 0, .92, 0), (-.5, 0, .5, 0, .92, 0), (.22, 0, .3, 0, .62, 0), (.22, 0, -.3, 0, .62, 0)],
+           [(-.5, 0, -.5, 0, 1, 0), (-.5, 0, .5, 0, 1, 0), (.22, 0, .3, 0, .68, 0), (.22, 0, -.3, 0, .68, 0)], 0)
+    _prism(v, f, s, [(.2, 0, y, 0, z, 0) for y, z in ((-.12, .48), (.12, .48), (.12, .64), (-.12, .64))],
+           [(.5, 0, y, 0, z, 0) for y, z in ((-.05, .5), (.05, .5), (.05, .58), (-.05, .58))], 0)
+    return v, f, s
+
+
+def _proto_trough(p):
+    """A trough hewn from one piece, standing on two blocks, and what it holds (slot 1)."""
+    v, f, s = [], [], []
+    for x in (-.34, .34):
+        _closed_box(v, f, s, (x - .07, 0), (x + .07, 0), (-.42, 0), (.42, 0), (0, 0), (.18, 0), 0)
+    _closed_box(v, f, s, (-.5, 0), (.5, 0), (-.5, 0), (.5, 0), (.18, 0), (.36, 0), 0)
+    for x0, x1, y0, y1 in ((-.5, .5, -.5, -.36), (-.5, .5, .36, .5), (-.5, -.43, -.36, .36), (.43, .5, -.36, .36)):
+        _closed_box(v, f, s, (x0, 0), (x1, 0), (y0, 0), (y1, 0), (.36, 0), (1, 0), 0)
+    _closed_box(v, f, s, (-.43, 0), (.43, 0), (-.36, 0), (.36, 0), (.36, 0), (float(p.get("full", .85)), 0), 1)
+    return v, f, s
+
+
+def _proto_barrel(p):
+    """A staved barrel, bellied, with four hoops standing proud (slot 1) and a head set below the rim."""
+    n = int(p.get("seg", 14))
+    belly = lambda z: .8 + .16 * (1 - (2 * z - 1) ** 2)
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(belly(z), z) for z in (0, .2, .35, .5, .65, .8, 1)] + [(.72, 1), (.72, .95)], n, 0)
+    for z in (.06, .27, .68, .89):
+        a, b = belly(z), belly(z + .05)
+        _lathe(v, f, s, [(a - .02, z), (a + .035, z), (b + .035, z + .05), (b - .02, z + .05)], n, 1)
+    return v, f, s
+
+
+def _proto_basket(p):
+    """A woven basket, its courses stepping in and out, heaped with something (slot 1)."""
+    n, v, f, s = int(p.get("seg", 12)), [], [], []
+    prof = []
+    for k in range(7):
+        z = k / 7.5
+        r = .66 + .3 * z ** .7
+        prof += [(r, z), (r + .035, z + .06)]
+    top = prof[-1][0]
+    _lathe(v, f, s, prof + [(top, .93), (top - .1, .93), (top - .1, .8)], n, 0)
+    _lathe(v, f, s, [(top - .12, .78), (top - .14, .9), (.35, .98), (0, 1)], n, 1)
+    return v, f, s
+
+
+def _proto_pot(p):
+    """A thrown pot: a narrow foot, a shoulder, a neck and a turned-out lip, dark inside (slot 1)."""
+    n, v, f, s = int(p.get("seg", 14)), [], [], []
+    _lathe(v, f, s, [(.42, 0), (.72, .16), (.96, .42), (1, .58), (.86, .75), (.52, .87), (.46, .92), (.6, 1), (.5, 1), (.38, .92)], n, 0)
+    _lathe(v, f, s, [(.37, .915), (.37, .925)], n, 1)
+    return v, f, s
+
+
+def _proto_bench(p):
+    """A plank bench on two splayed trestles."""
+    v, f, s = [], [], []
+    _closed_box(v, f, s, (-.5, 0), (.5, 0), (-.5, 0), (.5, 0), (.86, 0), (1, 0), 0)
+    for x in (-.38, .38):
+        for y in (-1, 1):
+            _prism(v, f, s, [(x + a, 0, .44 * y + b, 0, 0, 0) for a, b in ((-.025, -.06), (.025, -.06), (.025, .06), (-.025, .06))],
+                   [(x + a, 0, .24 * y + b, 0, .86, 0) for a, b in ((-.025, -.06), (.025, -.06), (.025, .06), (-.025, .06))], 0)
+        _closed_box(v, f, s, (x - .02, 0), (x + .02, 0), (-.34, 0), (.34, 0), (.38, 0), (.5, 0), 0)
+    return v, f, s
+
+
+def _proto_hanging_cloth(p):
+    """Cloths (slot 1) over a sagging line between two posts; ``n`` of them, each falling in folds."""
+    v, f, s = [], [], []
+    for x in (-.49, .49):
+        _closed_box(v, f, s, (x - .01, 0), (x + .01, 0), (-.1, 0), (.1, 0), (0, 0), (1, 0), 0)
+    sag = lambda x: .95 - .08 * (1 - (x / .48) ** 2)
+    xs = [-.48 + .96 * k / 8 for k in range(9)]
+    for a, b in zip(xs, xs[1:]):                               # the line itself
+        sq = ((-.02, -.006), (.02, -.006), (.02, .006), (-.02, .006))
+        _prism(v, f, s, [(a, 0, y, 0, sag(a) + z, 0) for y, z in sq], [(b, 0, y, 0, sag(b) + z, 0) for y, z in sq], 0)
+    n = max(1, int(p.get("n", 3)))
+    for i in range(n):
+        x0, x1 = -.45 + .9 * i / n + .02, -.45 + .9 * (i + 1) / n - .02
+        drop, m = (.55, .72, .48, .64)[i % 4], 12
+        for k in range(m):
+            a, b = x0 + (x1 - x0) * k / m, x0 + (x1 - x0) * (k + 1) / m
+            fold = lambda x: .34 * math.sin((x - x0) / (x1 - x0) * 5 * math.pi + i)
+            row = lambda x, q: [(x, 0, q * fold(x) - .05, 0, 0, 0), (x, 0, q * fold(x) + .05, 0, 0, 0)]
+            zt, zb = (sag(a) + sag(b)) / 2, (sag(a) + sag(b)) / 2 - drop
+            quad = lambda q, z: [(t[0], 0, t[2], 0, z, 0) for t in (row(a, q)[0], row(b, q)[0], row(b, q)[1], row(a, q)[1])]
+            _prism(v, f, s, quad(1.0, zb), quad(.1, zt), 1)
+    return v, f, s
+
+
 ARCHETYPES = {
     "turfhouse": _arch_turfhouse, "stack": _arch_stack,
     "box": _arch_box, "pyramid": _arch_pyramid, "house": _proto_house, "bridge": _arch_bridge,
@@ -963,9 +1100,13 @@ ARCHETYPES = {
     "figure": _proto_figure, "smoke": _proto_smoke, "puff": _proto_puff, "post": _proto_post,
     "sheerlegs": _proto_sheerlegs,
     "beast": _proto_beast, "cart": _proto_cart, "scaffold": _proto_scaffold,
+    # street and workshop props (v8)
+    "heap": _proto_heap, "anvil": _proto_anvil, "bellows": _proto_bellows, "trough": _proto_trough, "barrel": _proto_barrel,
+    "basket": _proto_basket, "pot": _proto_pot, "bench": _proto_bench, "hanging_cloth": _proto_hanging_cloth,
 }
 SCATTER_PROTOS = ("conifer", "broadleaf", "palm", "shrub", "reeds", "hull", "rack",
-                  "stone_stack", "fire_pit", "boulder")
+                  "stone_stack", "fire_pit", "boulder", "heap", "anvil", "bellows", "trough", "barrel", "basket",
+                  "pot", "bench", "hanging_cloth")
 YARD_PROTOS = ("fence_run", "cargo_stack", "log_pile", "sledge", "mound", "kiln", "slipway",
                "figure", "smoke", "post", "sheerlegs", "beast", "cart", "scaffold")
 # slack pole-frame shelters, registered apart from the table above so a sibling
@@ -2238,7 +2379,8 @@ def library_protos(kd, parent):
     if look:
         plugin = look_module(look)
         LOOKS_USED.setdefault(look["plugin"], []).append(kd["name"])
-    key = (tuple(lib["files"]), kd["material"], kd.get("material2", kd["material"]), state,
+    own = lib.get("paint") == "own"                            # a premade mesh keeps its own materials
+    key = (tuple(lib["files"]), kd["material"], kd.get("material2", kd["material"]), state, own,
            json.dumps(look, sort_keys=True) if look else None)
     if key in _LIB_CACHE:
         return _LIB_CACHE[key]
@@ -2311,12 +2453,13 @@ def library_protos(kd, parent):
             o.name = "Proclib — " + os.path.splitext(os.path.basename(rel))[0]
             o.hide_render = o.hide_viewport = True
             continue
-        slot = np.array([1 if n.startswith("d5a_slot1") else 0 for n in names] or [0], np.int32)
-        mi = slot[np.clip(mi, 0, len(slot) - 1)]
-        o.data.materials.clear()
-        o.data.materials.append(mat(kd["material"]))
-        o.data.materials.append(mat(kd.get("material2", kd["material"])))
-        o.data.polygons.foreach_set("material_index", mi)
+        if not (own and any(names)):
+            slot = np.array([1 if n.startswith("d5a_slot1") else 0 for n in names] or [0], np.int32)
+            mi = slot[np.clip(mi, 0, len(slot) - 1)]
+            o.data.materials.clear()
+            o.data.materials.append(mat(kd["material"]))
+            o.data.materials.append(mat(kd.get("material2", kd["material"])))
+            o.data.polygons.foreach_set("material_index", mi)
         co = np.empty(len(o.data.vertices) * 3, np.float32)
         o.data.vertices.foreach_get("co", co)
         co = co.reshape(-1, 3)

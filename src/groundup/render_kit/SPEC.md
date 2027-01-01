@@ -204,6 +204,27 @@ render half ignores it and draws the archetype.
 | `stone_stack` | three courses of stacked stone | none | none |
 | `fire_pit` | a ring of hearth stones round a bed of ash | the ash | `ring` 0.3; `seg` 10 |
 
+### street props and premade meshes
+
+Added in kit v8, all on the `clutter` layer. New prototypes, each scaled by its row like the others:
+
+| Shape | What it is | `material2` | `params` |
+|---|---|---|---|
+| `anvil` | an anvil on a stump, its horn along `w` | the anvil | none |
+| `bellows` | a forge bellows on a frame, its nozzle along `w` | the hide | `pleats` 4 |
+| `trough` | a hewn trough on two blocks | what it holds | `full` 0.85 |
+| `barrel` | a staved barrel | the hoops | `seg` 14 |
+| `basket` | a woven basket, heaped | what is in it | `seg` 12 |
+| `pot` | a thrown pot | its dark mouth | `seg` 14 |
+| `bench` | a plank on two trestles | none | none |
+| `hanging_cloth` | cloths on a line between two posts | the cloth | `n` 3 |
+| `heap` | a heap of lumps: charcoal, ore, slag | the lumps | `lumps` 60, `size` 1, `seed` 1 |
+
+A kind can be a premade mesh. `ScatterOut.mesh_kind` takes a `.glb` or `.obj` through the licence
+gate in `meshes.py` and copies it into `meshes/`. Its `library` then has `paint: "own"`, which keeps
+the mesh's own materials (without it a library model takes the kind's), and its `sha256`,
+`licence`, `credit` and `page`.
+
 ### hero trees
 
 Added in kit v8. A kind may carry `hero`, written by `site_scene_kit.hero_attach` from trees baked
