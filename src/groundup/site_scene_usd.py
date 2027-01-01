@@ -14,6 +14,7 @@ needs only the ``usd-core`` package (``pip install "groundup[usd]"``), not Blend
     /World/Scatter     one PointInstancer per layer, over its kinds' prototypes
     /World/Economy     tracks, and one PointInstancer per layer
     /World/Banks       one PointInstancer over the baked banks
+    /World/Air         smoke and haze as Volumes over their .vdb files, fires as SphereLights
     /World/Cameras, /World/Lights, /World/Materials
 
 A library model is converted once from its .glb to DIR/models/<name>.usdc, in its own metres, and
@@ -57,7 +58,7 @@ import paths  # noqa: E402
 import site_scene_kit as K  # noqa: E402
 
 try:
-    from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, Vt
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdVol, Vt
 except ImportError:
     Usd = None
 
@@ -492,6 +493,7 @@ class Exporter:
         self.banks()
         self.cameras()
         self.lights()
+        self.air()
         self.stage.GetRootLayer().Save()
         return self.path
 
@@ -896,6 +898,45 @@ class Exporter:
             sky.CreateColorAttr(Gf.Vec3f(*linear(W.get("color", "#c9d3d6"))))
             sky.CreateIntensityAttr(float(W.get("strength", 0.35)))
         note(sky.GetPrim(), hdri or {}, W)
+
+
+    def air(self):
+        """Volumes name their baked files, one a frame; a fire is a normalized SphereLight whose
+        intensity gives the irradiance the kit's lamp does, E = lamp W / (4 pi r2)."""
+        rules = K.render_rules()
+        vols, fires = rules["volume_config"](self.spec), rules["fire_config"](self.spec)
+        if not (vols or fires):
+            return
+        top, fr = self.scope("/World/Air"), (self.spec.get("render") or {}).get("frames")
+        fps = rules["frame_config"](self.spec)["fps"]
+        for v in vols:
+            if "file" not in v:
+                raise UsdExportError("volume %s is not baked; run site_volumes.py on the job" % v["name"])
+            vol = UsdVol.Volume.Define(self.stage, self.child(top, v["name"]))
+            field = UsdVol.OpenVDBAsset.Define(self.stage, str(vol.GetPath()) + "/density")
+            field.CreateFieldNameAttr("density")
+            vol.CreateFieldRelationship("density", field.GetPath())
+            os.makedirs(os.path.join(self.out, "volumes"), exist_ok=True)
+            moving = "####" in v["file"]
+            for f in range(fr[0], fr[1] + 1) if moving else (None,):
+                src = self.job.file(v["file"].replace("####", "%04d" % f) if moving else v["file"])
+                rel = "volumes/" + os.path.basename(src)
+                shutil.copyfile(src, os.path.join(self.out, rel))
+                field.CreateFilePathAttr().Set(Sdf.AssetPath("./" + rel),
+                                               Usd.TimeCode(f) if moving else Usd.TimeCode.Default())
+            note(vol.GetPrim(), v, name=v["name"], kind=v["kind"], color=v["color"], unit="density is extinction in 1/m")
+        for f in fires:
+            li = UsdLux.SphereLight.Define(self.stage, self.child(top, f["name"]))
+            li.CreateRadiusAttr(f["size_m"] / 2.0)
+            li.CreateNormalizeAttr(True)
+            li.CreateEnableColorTemperatureAttr(True)
+            li.CreateColorTemperatureAttr(float(f["temperature_k"]))
+            li.AddTranslateOp().Set(Gf.Vec3d(*map(float, f["at"])))
+            power, watts = li.CreateIntensityAttr(), f["lumens"] * rules["LUMEN_WATTS"]
+            for t in range(fr[0] - 1, fr[1] + 2) if fr else (None,):
+                power.Set(watts / math.pi * rules["fire_level"](f, (t or 0) / float(fps)),
+                          Usd.TimeCode.Default() if t is None else Usd.TimeCode(t))
+            note(li.GetPrim(), f, name=f["name"], lumens=f["lumens"], ember_m=f["ember_m"] or None)
 
 
 def look(eye, target):

@@ -225,6 +225,7 @@ def render_problems(spec):
     """What the render half would refuse (exit 2) in the spec's output, frames and keys."""
     R, bad = render_rules(), []
     for check in (lambda: R["output_config"](spec.get("render") or {}), lambda: R["frame_config"](spec),
+                  lambda: R["volume_config"](spec), lambda: R["fire_config"](spec),
                   lambda: R["sky_config"](spec.get("world") or {})):
         try:
             check()

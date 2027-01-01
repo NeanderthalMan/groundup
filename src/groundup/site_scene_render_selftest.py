@@ -123,6 +123,59 @@ def sun_checks():
           "the sun dims and reddens toward the horizon: %s %s" % (e, K.clear_sun(5)))
 
 
+PLUME = {"name": "forge", "kind": "plume", "at": [-6, 14, 2], "radius_m": 0.8, "height_m": 14, "seed": 3}
+HEARTH = {"name": "hearth", "kind": "plume", "at": [6, 16, 3], "radius_m": 0.6, "height_m": 9, "wind_ms": [-1, 0.5]}
+MIST = {"name": "mist", "kind": "haze", "bounds": [-50, -50, 50, 50], "visibility_m": 300, "falloff_m": 4}
+COALS = {"name": "coals", "at": [0, 8, 1.0], "lumens": 400000, "ember_m": 1.0, "flicker": 0.5}
+
+
+def air_rules():
+    R = K.render_rules()
+    v = R["volume_config"]({"volumes": [PLUME, MIST]})
+    check(v[0]["voxel_m"] == 0.8 / 3 and v[1]["patchy"] == 0.35 and R["volume_config"]({}) == [], "volumes fill their defaults")
+    for bad in (dict(PLUME, kind="fog"), dict(PLUME, at=[0, 0]), dict(PLUME, radius_m=0), dict(PLUME, turbulence=1),
+                dict(PLUME, name="../x"), dict(PLUME, smell=1), dict(MIST, bounds=[1, 0, 0, 1]), dict(PLUME, seed=1.5)):
+        check(refused(R["volume_config"], {"volumes": [bad]}), "volumes refuse %s" % bad)
+    check(refused(R["volume_config"], {"volumes": [PLUME, PLUME]}), "two volumes of one name are refused")
+    f = R["fire_config"]({"fires": [COALS]})[0]
+    for bad in ({"name": "x", "at": [0, 0, 0]}, dict(COALS, lumens=-1), dict(COALS, flicker=2)):
+        check(refused(R["fire_config"], {"fires": [bad]}), "fires refuse %s" % bad)
+    lv = [R["fire_level"](f, t / 24.0) for t in range(240)]
+    check(0.5 <= min(lv) < 0.85 and 1.15 < max(lv) <= 1.5 and max(abs(a - b) for a, b in zip(lv, lv[1:])) < 0.5,
+          "a fire wavers about 1 without jumping: %s..%s" % (min(lv), max(lv)))
+    check(lv != [R["fire_level"](dict(f, seed=2), t / 24.0) for t in range(240)], "two seeds waver apart")
+
+
+def air_checks(run, job, tmp):
+    d = job("air", frames=[1, 3], samples=8)
+    with open(os.path.join(d, "spec.json")) as fh:
+        sp = json.load(fh)
+    sp.update(volumes=[PLUME, HEARTH, MIST], fires=[COALS], world={"strength": 0.02}, sun={"azimuth_deg": 0, "elevation_deg": 5, "energy": 0.05})
+    sp["render"]["exposure"] = 1.0
+    with open(os.path.join(d, "spec.json"), "w") as fh:
+        json.dump(sp, fh)
+    check(run(d, os.path.join(tmp, "a0"))[0] == 2, "a job with unbaked volumes exits 2")
+    import site_volumes as V
+    V.bake(d, log=lambda *_: None)
+    vd = os.path.join(d, "volumes")
+    first = {f: sha(os.path.join(vd, f)) for f in sorted(os.listdir(vd))}
+    V.bake(d, log=lambda *_: None)
+    check(first == {f: sha(os.path.join(vd, f)) for f in sorted(os.listdir(vd))} and len(first) == 7,
+          "two bakes write the same bytes, a file a frame: %s" % sorted(first))
+    check(len({h for f, h in first.items() if f.startswith("forge")}) == 3, "the plume moves")
+    rc, r, log = run(d, os.path.join(tmp, "a1"), "--cameras", "fixed")
+    check(rc == 0, "smoke, haze and a fire render: exit %s %s" % (rc, log))
+    if r:
+        check(len({sha(os.path.join(tmp, "a1", n)) for n in r["renders"]}) == 3, "the picture moves with them")
+    sp["volumes"] = []
+    clear = job("clear", frames=[1, 1])
+    with open(os.path.join(clear, "spec.json"), "w") as fh:
+        json.dump(sp, fh)
+    run(clear, os.path.join(tmp, "a2"), "--cameras", "fixed", "--frames", "1")
+    check(sha(os.path.join(tmp, "a2", "render_fixed.0001.png")) != sha(os.path.join(tmp, "a1", "render_fixed.0001.png")),
+          "the smoke is in the picture")
+
+
 def write_job(d, show_m=33, **render):
     """A 200 m field, a red block, a row of posts cut by distance, a dolly and a fixed camera. At
     33 m the far posts are out of reach of the dolly's first frame but inside its path's."""
@@ -260,6 +313,8 @@ def blender_checks(exe):
             e, w = [g["px"][next(c for c in g["channels"] if c.endswith("Combined.G"))][2] for g in got]
             check(e > 1.2 * w > 0, "a morning sky is brighter to the east: %s, %s" % (e, w))
 
+        air_checks(run, job, tmp)
+
         # a job that asks for none of it, and the refusals
         rc, r, log = run(job("png"), os.path.join(tmp, "p"))
         check(rc == 0 and r["renders"] == ["render_dolly.png", "render_fixed.png"] and r["previews"] == []
@@ -311,6 +366,7 @@ def exr_checks(result, aces, lin):
 def main():
     rule_checks()
     sun_checks()
+    air_rules()
     exe = K.find_blender()
     if exe:
         blender_checks(exe)

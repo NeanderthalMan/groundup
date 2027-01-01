@@ -233,6 +233,47 @@ context's latitude and orbit, adds the energy and colour a clear sky leaves the 
 `world.sky`, and records where they came from in `sun.derived`. A job that still has only a date
 when it reaches Blender is refused (exit 2). A sun with its own azimuth and elevation is left alone.
 
+## volumes, fires
+
+Smoke, haze and firelight. Added in kit v8.
+
+`volumes` is a list of `{"name", "kind", ...}`. `python3 site_volumes.py JOB_DIR` bakes each one to
+OpenVDB in `volumes/` and writes its `file` (with `####` for the frame number when it moves) and
+`sha256` into the spec. A job whose volumes are not baked is refused (exit 2). Smoke moves only when
+the job has `render.frames`; each frame is a function of its time, so a part of a shot matches the
+whole.
+
+| `plume` key | Meaning |
+|---|---|
+| `at` | `[e, n, z]`, where the smoke leaves the vent (required) |
+| `radius_m` 0.6, `spread` 0.18 | its radius there, and how much it gains per metre travelled |
+| `height_m` 40, `rise_ms` 2.5 | the height it levels off at, and its speed leaving the vent |
+| `wind_ms` `[1.5, 0]` | the wind it drifts with, `[e, n]` |
+| `density` 1.2 | extinction at the vent, 1/m; it thins as the plume widens |
+| `turbulence` 0.7 | 0 (smooth) up to 1: how far the edges break up |
+| `voxel_m` | grid cell, default a third of `radius_m` |
+
+| `haze` key | Meaning |
+|---|---|
+| `bounds` | `[e0, n0, e1, n1]` (required) |
+| `base` 0, `falloff_m` 60 | the height it lies at, and the height over which it thins to 1/e |
+| `visibility_m` 8000 | how far one sees through it at the base |
+| `patchy` 0.35 | 0 (even) up to 1 |
+
+Both take `color` (what the smoke scatters), `seed` and `source`.
+
+`fires` is a list of `{"name", "at", "lumens", ...}`: a lamp at a temperature, in the same units as
+the sun, where energy 7 is a 100,000 lux noon. A candle is about 12 lumens, an oil lamp 20 to 50, a
+hearth a few thousand, a large forge fire tens of thousands, so a fire barely shows by day and needs
+`render.exposure` raised by night, as it would in a camera.
+
+| `fires` key | Meaning |
+|---|---|
+| `temperature_k` 1900 | the light's colour; charcoal about 1500, tallow and oil 1900 |
+| `size_m` 0.3 | the flame's width: a wider one throws softer shadows |
+| `flicker` 0.25, `seed` 1 | how far it wavers over the frames, 0 up to 1 |
+| `ember_m` 0 | the width of a heap of glowing coals drawn under the lamp; 0 draws none |
+
 ## cameras
 
 `[{"name": ..., "eye": [e, n, z], "target": [e, n, z], "lens": mm}]`, or `ortho_scale` in place
@@ -268,6 +309,7 @@ Added in kit v7, all optional:
 |---|---|
 | `output` | the file format, below; without it, 8-bit PNG |
 | `frames` | `[first, last]`, both included: every camera, keyed or not, renders each frame. `--frames a-b` renders part of the range, with the same bytes as the whole |
+| `exposure` | stops added to the PNG's view, default 0. An EXR keeps the scene's own light. Added in kit v8 |
 | `fps` | default 24; 23.976 and the like are kept exactly |
 | `motion_blur` | `true`, or `{"shutter": 0.5}`: how much of a frame the shutter is open, above 0 and at most 1, centred on the frame |
 

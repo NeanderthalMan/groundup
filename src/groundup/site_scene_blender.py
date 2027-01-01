@@ -1074,6 +1074,8 @@ def frame_config(spec):
         raise ValueError("sun: a date and hour still need site_scene_kit.resolve_sun to turn them "
                          "into azimuth_deg and elevation_deg")
     check_keys("sun", sun, SUN_FIELDS)
+    if not _number(r.get("exposure", 0.0)) or abs(r.get("exposure", 0.0)) > 20:
+        raise ValueError("render.exposure is in stops, from -20 to 20")
     return {"frames": list(fr) if fr is not None else None, "fps": fps, "shutter": shutter}
 
 
@@ -1113,6 +1115,85 @@ def sky_config(world):
         if not _number(v) or v < 0 or (k in ("air", "aerosol", "ozone") and v > 10):
             raise ValueError("world.sky.%s is out of range: %r" % (k, v))
     return c
+
+
+# What hangs in the air (kit v8): ``volumes``, baked to OpenVDB by site_volumes.py, and ``fires``.
+VOLUME_FIELDS = {
+    "plume": {"at": None, "radius_m": 0.6, "height_m": 40.0, "rise_ms": 2.5, "wind_ms": (1.5, 0.0), "spread": 0.18,
+              "density": 1.2, "turbulence": 0.7, "voxel_m": None, "color": "#b9b4ac", "seed": 1},
+    "haze": {"bounds": None, "base": 0.0, "visibility_m": 8000.0, "falloff_m": 60.0, "patchy": 0.35,
+             "color": "#e8ecf0", "seed": 1},
+}
+FIRE_FIELDS = {"at": None, "lumens": None, "temperature_k": 1900.0, "size_m": 0.3, "flicker": 0.25,
+               "ember_m": 0.0, "seed": 1}
+LUMEN_WATTS = 7.0 / 1e5            # the kit's sun, energy 7, is a 100,000 lux noon; lamps share its scale
+
+
+def _fields(who, item, known, extra=()):
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str) \
+            or not item["name"] or item["name"].strip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"):
+        raise ValueError("%s: each needs a name of letters, digits, _ and -" % who)
+    who = "%s %s" % (who, item["name"])
+    bad = sorted(set(item) - set(known) - {"name", "source"} - set(extra))
+    if bad:
+        raise ValueError("%s: does not read %s" % (who, ", ".join(bad)))
+    v = dict(known, **item)
+    for k, n in (("at", 3), ("wind_ms", 2), ("bounds", 4)):
+        if k in known and not (isinstance(v[k], (list, tuple)) and len(v[k]) == n and all(map(_number, v[k]))):
+            raise ValueError("%s: %s must be %d numbers" % (who, k, n))
+    for k in known:
+        if k not in ("at", "wind_ms", "bounds", "color", "voxel_m") and not _number(v[k]):
+            raise ValueError("%s: %s must be a number, not %r" % (who, k, v[k]))
+    for k in ("radius_m", "height_m", "rise_ms", "density", "visibility_m", "falloff_m", "lumens", "size_m"):
+        if k in known and v[k] <= 0:
+            raise ValueError("%s: %s must be above 0" % (who, k))
+    for k in ("turbulence", "patchy", "flicker"):
+        if k in known and not 0 <= v[k] < 1:
+            raise ValueError("%s: %s runs from 0 up to 1" % (who, k))
+    if not isinstance(v["seed"], int) or v["seed"] < 0:
+        raise ValueError("%s: seed must be a whole number from 0 up" % who)
+    return v
+
+
+def _unique(who, items):
+    names = [v["name"] for v in items]
+    if len(set(names)) != len(names):
+        raise ValueError("%s: two have the same name" % who)
+    return items
+
+
+def volume_config(spec):
+    """``volumes`` with every default filled in."""
+    out = []
+    for item in spec.get("volumes") or []:
+        kind = item.get("kind") if isinstance(item, dict) else None
+        if kind not in VOLUME_FIELDS:
+            raise ValueError("volumes: kind must be one of %s, not %r" % (", ".join(VOLUME_FIELDS), kind))
+        v = _fields("volumes", item, VOLUME_FIELDS[kind], ("kind", "file", "sha256"))
+        if kind == "plume":
+            if v["voxel_m"] is None:
+                v["voxel_m"] = v["radius_m"] / 3.0
+            if not _number(v["voxel_m"]) or v["voxel_m"] <= 0 or v["spread"] < 0:
+                raise ValueError("volumes %s: voxel_m must be above 0 and spread not below it" % v["name"])
+        elif not (v["bounds"][0] < v["bounds"][2] and v["bounds"][1] < v["bounds"][3]):
+            raise ValueError("volumes %s: bounds are [e0, n0, e1, n1], the low corner first" % v["name"])
+        out.append(v)
+    return _unique("volumes", out)
+
+
+def fire_config(spec):
+    """``fires`` with every default filled in."""
+    return _unique("fires", [_fields("fires", f, FIRE_FIELDS) for f in spec.get("fires") or []])
+
+
+def fire_level(fire, seconds):
+    """How bright a fire stands at a time, about 1: five sines between 1 and 6 Hz, their rates and
+    phases from its seed, so it never repeats within a shot and never jumps."""
+    def rnd(k):
+        x = math.sin(fire["seed"] * 12.9898 + k * 78.233) * 43758.5453
+        return x - math.floor(x)
+    n = sum(math.sin(2 * math.pi * ((1.0 + 5.0 * rnd(k)) * seconds + rnd(k + 9))) / (1 + k) for k in range(5))
+    return 1.0 + fire["flicker"] * n / (1 + 1 / 2 + 1 / 3 + 1 / 4 + 1 / 5)
 
 
 SUN_FIELDS = {"azimuth_deg": None, "elevation_deg": None, "energy": 7.0}
@@ -1253,6 +1334,10 @@ if _unknown:
 try:
     OUTPUT = output_config(spec.get("render") or {})
     TIME = frame_config(spec)
+    VOLUMES, FIRES = volume_config(spec), fire_config(spec)
+    sky_config(spec.get("world") or {})
+    if any("file" not in v for v in VOLUMES):
+        raise ValueError("volumes: not baked yet; run site_volumes.py on the job")
     FRAMES = frames_arg(ARGS["frames"], TIME["frames"]) if "frames" in ARGS else TIME["frames"]
 except ValueError as _exc:
     die(2, str(_exc))
@@ -2499,6 +2584,92 @@ if SKY:
 mist = scene.world.mist_settings
 mist.start, mist.depth = 4000, 30000
 
+# ── smoke, haze and fires (kit v8) ─────────────────────────────────────────────────────
+def smoke_material(name, colour):
+    mt = bpy.data.materials.new(name)
+    mt.use_nodes = True
+    nt = mt.node_tree
+    nt.nodes.clear()
+    vol, out_ = nt.nodes.new("ShaderNodeVolumePrincipled"), nt.nodes.new("ShaderNodeOutputMaterial")
+    vol.inputs["Color"].default_value = hexc(colour)          # what is scattered of each ray met
+    vol.inputs["Density"].default_value = 1.0                 # times the grid's own, in 1/m
+    vol.inputs["Density Attribute"].default_value = "density"
+    vol.inputs["Anisotropy"].default_value = 0.35             # smoke and mist throw light forward
+    nt.links.new(vol.outputs["Volume"], out_.inputs["Volume"])
+    return mt
+
+
+if VOLUMES or FIRES:
+    c_air = collection("Air and fire", root)
+for v in VOLUMES:
+    vd = bpy.data.volumes.new(v["name"])
+    if "####" in v["file"]:
+        a, b = TIME["frames"]
+        for f in range(a, b + 1):
+            if not os.path.exists(job_file(v["file"].replace("####", "%04d" % f))):
+                die(2, "volume %s has no file for frame %d; run site_volumes.py on the job" % (v["name"], f))
+        vd.filepath = job_file(v["file"].replace("####", "%04d" % a))
+        vd.is_sequence, vd.sequence_mode = True, "EXTEND"
+        vd.frame_start, vd.frame_duration, vd.frame_offset = a, b - a + 1, a - 1
+    else:
+        vd.filepath = job_file(v["file"])
+        if not os.path.exists(vd.filepath):
+            die(2, "volume %s has no file; run site_volumes.py on the job" % v["name"])
+    vo = bpy.data.objects.new(v["name"], vd)
+    tag(vo, {"source": v.get("source", "GENERATED: site_volumes.py, seed %d" % v["seed"])})
+    link(vo, c_air, smoke_material("air " + v["name"], v["color"]))
+for f in FIRES:
+    watts = f["lumens"] * LUMEN_WATTS
+    fd = bpy.data.lights.new(f["name"], "POINT")
+    fd.shadow_soft_size = f["size_m"] / 2.0
+    fd.use_nodes = True
+    bb = fd.node_tree.nodes.new("ShaderNodeBlackbody")
+    bb.inputs["Temperature"].default_value = f["temperature_k"]
+    fd.node_tree.links.new(bb.outputs["Color"], fd.node_tree.nodes["Emission"].inputs["Color"])
+    fo = bpy.data.objects.new(f["name"], fd)
+    fo.location = f["at"]
+    tag(fo, {"source": f.get("source", "declared in the job's fires")})
+    c_air.objects.link(fo)
+    parts = [(fd, "energy", watts)]
+    if f["ember_m"] > 0:
+        # a low heap of coals under the lamp, glowing at its temperature's colour; coals light
+        # nothing themselves (the lamp does), so they add no noise
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+        me = bpy.data.meshes.new(f["name"] + " embers")
+        bm.to_mesh(me)
+        bm.free()
+        eo = bpy.data.objects.new(me.name, me)
+        r_ = f["ember_m"] / 2.0
+        eo.scale, eo.location = (r_, r_, 0.35 * r_), (f["at"][0], f["at"][1], f["at"][2] - f["size_m"] / 2.0 - 0.35 * r_)
+        gm = bpy.data.materials.new(f["name"] + " embers")
+        gm.use_nodes = True
+        nt = gm.node_tree
+        ps = nt.nodes["Principled BSDF"]
+        ps.inputs["Base Color"].default_value = (0.02, 0.018, 0.016, 1)
+        ps.inputs["Roughness"].default_value = 0.95
+        nz, rp, gb = (nt.nodes.new(t) for t in ("ShaderNodeTexNoise", "ShaderNodeValToRGB", "ShaderNodeBlackbody"))
+        nz.inputs["Scale"].default_value = 6.0                # lumps about a sixth of the heap
+        rp.color_ramp.elements[0].position, rp.color_ramp.elements[1].position = 0.45, 0.65
+        gb.inputs["Temperature"].default_value = max(1000.0, f["temperature_k"] - 500.0)
+        ge = nt.nodes.new("ShaderNodeMath")
+        ge.operation = "MULTIPLY"
+        nt.links.new(nz.outputs["Fac"], rp.inputs["Fac"])
+        nt.links.new(rp.outputs["Color"], ge.inputs[0])
+        nt.links.new(gb.outputs["Color"], ps.inputs["Emission Color"])
+        nt.links.new(ge.outputs["Value"], ps.inputs["Emission Strength"])
+        link(eo, c_air, gm)
+        for o_attr in ("visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow"):
+            setattr(eo, o_attr, False)
+        parts.append((ge.inputs[1], "default_value", 2.0))    # as bright as sunlit white at 7/pi
+    for block, attr, base in parts:
+        if TIME["frames"]:
+            for fr in range(TIME["frames"][0] - 1, TIME["frames"][1] + 2):
+                setattr(block, attr, base * fire_level(f, fr / float(TIME["fps"])))
+                block.keyframe_insert(attr, frame=fr)
+        else:
+            setattr(block, attr, base * fire_level(f, 0.0))
+
 cams, EYES = [], []                                    # EYES: (middle of the camera's path, its radius)
 for c in spec["cameras"]:
     fields = camera_fields(c)
@@ -2593,6 +2764,8 @@ if engine == "CYCLES":
     scene.cycles.samples = int(ARGS.get("samples") or RS.get("samples", 48))
     scene.cycles.use_denoising = True
     scene.cycles.max_bounces = 4
+    if VOLUMES:
+        scene.cycles.volume_bounces = 2               # smoke lit only from outside reads as soot
     if ARGS.get("threads"):
         scene.render.threads_mode = "FIXED"
         scene.render.threads = ARGS["threads"]
@@ -2608,6 +2781,7 @@ else:
             continue
 scene.render.resolution_x, scene.render.resolution_y = ARGS.get("resolution") or RS.get("resolution", [1600, 900])
 scene.view_settings.view_transform = "AgX" if "AgX" in [i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items] else "Filmic"
+scene.view_settings.exposure = RS.get("exposure", 0.0)   # the PNG's view only; an EXR keeps the light
 try:
     scene.view_settings.look = "AgX - Medium High Contrast"
 except TypeError:
