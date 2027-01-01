@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build one example site through the layers: ground, erosion, ecosystem, scene spec.
 
-    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets]
+    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets] [--overrides FILE ...]
 
 SITE is one of examples/sites.py's SITES (coastal_cove, upland_valley, cadiz_bay). Writes,
 under DIR/SITE (default examples/out/SITE):
@@ -31,6 +31,7 @@ import sites as S  # noqa: E402  (also puts the library on sys.path)
 import ecosystem_fauna as EF  # noqa: E402
 import ecosystem_kit as X  # noqa: E402
 import erosion_kit as EK  # noqa: E402
+import site_overrides as OV  # noqa: E402
 import site_scene_kit as K  # noqa: E402
 
 # community key -> the scatter kinds its trees draw from: [(kind, weight, (h0, h1) m)]
@@ -53,11 +54,12 @@ def _sha(path):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def build(name, out_root, render=False, sheets=True, log=print):
+def build(name, out_root, render=False, sheets=True, log=print, overrides=()):
     site = S.SITES[name]
     ctx, step = site["ctx"], site["step"]
     out = os.path.join(out_root, name)
     os.makedirs(out, exist_ok=True)
+    notes = OV.load(*overrides)                              # art direction: the site's file, then the shot's
 
     # 1. ground and erosion
     z0, dem, x0, y0 = site["ground"]()
@@ -76,10 +78,12 @@ def build(name, out_root, render=False, sheets=True, log=print):
     if land is not None:                                      # nothing grows under the sea
         res["community"] = X.np.where(land, res["community"], 0.0)
         res["cover"] = X.np.where(land, res["cover"], 0.0)
+    table = X.communities_of(ctx.name)
+    notes.fields({"cover": res["cover"], "community": res["community"]}, x0, y0, step,
+                 codes={c["key"]: c["code"] for c in table})
     eman = X.write(os.path.join(out, "ecosystem"), res, x0, y0, step, ctx.name,
                    {"erosion": EK.ErodedField(os.path.join(out, "erosion")).provenance(),
                     "tool": "examples/build_site.py"})
-    table = X.communities_of(ctx.name)
     ha = X.areas(res, step, table)
     log("[site] %s ecosystem: %s; community sha %s" % (
         name, ", ".join("%s %.0f ha" % (k, v) for k, v in ha.items() if v >= 1),
@@ -140,6 +144,7 @@ def build(name, out_root, render=False, sheets=True, log=print):
                     scat.reeds(u, v, zz, rnd)
                 else:
                     scat.tree(u, v, zz, rnd, group=TREES[key])
+    notes.scatter(scat)
     scatter = scat.write(sc, 11, "examples/build_site.py: trees from ecosystem cover, seed 11")
 
     span = nx * step
@@ -169,6 +174,10 @@ def build(name, out_root, render=False, sheets=True, log=print):
     ground = lambda u, v: z[min(ny - 1, max(0, int(round((v - y0) / step)))), min(nx - 1, max(0, int(round((u - x0) / step))))]
     EF.write_guides(sc, spec, EF.guides(fauna, step, x0, y0, height=ground),
                     "GENERATED: ecosystem_fauna on this site's ecosystem run")
+    if notes:
+        spec["overrides"] = notes.manifest()
+        for o in spec["overrides"]:
+            log("[site] %s override %s (%s): %s" % (name, o["name"], o["file"], o["changed"] or "changed nothing"))
     K.resolve_sun(spec, ctx)                                 # a dated sun takes the site's latitude and orbit
     with open(os.path.join(sc, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=1, sort_keys=True)
@@ -199,11 +208,13 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(HERE, "out"))
     ap.add_argument("--render", action="store_true", help="render the scene in Blender ($BLENDER)")
     ap.add_argument("--no-sheets", action="store_true")
+    ap.add_argument("--overrides", action="append", default=[], metavar="FILE",
+                    help="an art-direction file (site_overrides.py); give the site's first, then the shot's")
     a = ap.parse_args(argv)
     if EK.np is None:
         print("numpy is needed for the erosion and ecosystem layers")
         return 2
-    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets)
+    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets, overrides=a.overrides)
 
 
 if __name__ == "__main__":

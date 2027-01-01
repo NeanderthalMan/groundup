@@ -339,6 +339,13 @@ A fill class or scatter kind is one object, so its houses or trees share one mat
 drink, written by `ecosystem_fauna.write_guides`. Nothing renders them. The USD export writes them
 under `/World/Guides` with purpose `guide`, for whoever animates the animals.
 
+## overrides
+
+The art-direction notes a build applied, in order: `[{"name", "quantity", "mode", "value", "by",
+"why", "file", "file_sha256", "changed"}]`, from `site_overrides.py`, whose docstring is the format
+of the files themselves. It is a record: the changes are already in the job's grids and rows, and
+Blender does not read it. An empty `changed` means nothing in that build used the note.
+
 ## Outputs
 
 In `--out` (or the job folder): the .blend, `render_<camera>.png` per camera (camera names

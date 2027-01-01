@@ -481,7 +481,7 @@ class Exporter:
         self.stage.GetRootLayer().customLayerData = {"groundup": {
             k: plain(m[k]) for k in ("place", "title", "commit", "rebuild", "frame", "notes", "credits")
             if m.get(k)}}
-        note(self.stage.GetPrimAtPath("/World"), name=m.get("title") or m.get("place"))
+        note(self.stage.GetPrimAtPath("/World"), name=m.get("title") or m.get("place"), overrides=S.get("overrides"))
         self.scope("/World/Materials")
         self.ground()
         self.walls()
