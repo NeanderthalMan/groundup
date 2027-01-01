@@ -47,7 +47,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-KIT_VERSION = 7
+KIT_VERSION = 8
 T0 = time.time()
 
 

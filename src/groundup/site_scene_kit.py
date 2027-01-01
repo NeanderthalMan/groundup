@@ -409,7 +409,7 @@ SCATTER_LAYERS = ("trees", "reeds", "hulls", "clutter")
 # site_scene_blender.py refuses (exit 3) a spec that names any version but its own KIT_VERSION, so
 # the stamp is this one number and never a literal in a scene. site_scene_kit_selftest.py reads
 # the render half's KIT_VERSION and fails until this one follows a bump there.
-KIT_VERSION = 7
+KIT_VERSION = 8
 
 # kind: (layer, prototype shape, material, material2, params, width / height)
 SCATTER_KINDS = {

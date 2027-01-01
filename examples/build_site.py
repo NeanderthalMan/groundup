@@ -119,6 +119,7 @@ def build(name, out_root, render=False, sheets=True, log=print, overrides=(), ne
                "shading": {"zones": zones, "land_zones": [], "fields": None}}
     if dem is not None:
         terrain["dem"] = {"dataset": "ETOPO 2022 15 arc-second", "citation": site.get("dem_citation"),
+                          "licence": K.ETOPO["licence"],
                           "box_latlon": list(S.CADIZ_BOX), "centre_latlon": list(S.CADIZ_CENTRE)}
 
     rnd = random.Random(11)

@@ -68,7 +68,7 @@ Every refusal from the script prints one line starting `SITE_SCENE_ERROR <code>:
 
 ```json
 {
-  "status": "ok", "kit_version": 7, "blender": "4.2.3 LTS",
+  "status": "ok", "kit_version": 8, "blender": "4.2.3 LTS",
   "place": "example", "commit": "example",
   "engine": "CYCLES", "device": "GPU", "api": "CUDA", "gpus": ["NVIDIA GeForce GTX 1080 Ti"],
   "samples": 16, "resolution": [1280, 720],
@@ -107,6 +107,10 @@ place to start.
 
 ## Versions
 
+- **v8** is for shots near the ground. It adds `terrain.near` (terrain refined toward the cameras),
+  `rivers`, worn tracks, `grass` and `wind`, `volumes` and `fires`, a physical sky in `world.sky`,
+  `render.exposure`, `guides` and `overrides`. A job that uses none of them builds as it did on v7.
+  A v7 job runs on v8 unchanged once its `kit` version is raised. See [SPEC.md](SPEC.md).
 - **v7** adds film output: `render.output` for a multilayer EXR with render passes, Cryptomatte and
   ACEScg colour, `render.frames` for a numbered frame per frame, `keys` on cameras and the sun, and
   motion blur. A job that asks for none of it renders the same pixels as on v6. A v6 job runs on

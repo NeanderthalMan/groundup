@@ -7,13 +7,14 @@ Reads the same JOB_DIR/spec.json and binary rows site_scene_blender.py does and 
 DIR/scene.usdc (default JOB_DIR/usd/): metres, Z up, east +X, north +Y. Runs in plain Python and
 needs only the ``usd-core`` package (``pip install "groundup[usd]"``), not Blender.
 
-    /World/Ground      the terrain mesh (a colour and a zone id per vertex) and the sea
+    /World/Ground      the terrain mesh (a colour and a zone id per vertex), rivers and the sea
     /World/Walls       walls, terraces, parapets
     /World/Features    lines, footprints, points and the hero's parts
     /World/Fill        one mesh per fill class
     /World/Scatter     one PointInstancer per layer, over its kinds' prototypes
     /World/Economy     tracks, and one PointInstancer per layer
     /World/Banks       one PointInstancer over the baked banks
+    /World/GroundCover one PointInstancer of grass, sedge and herb clumps
     /World/Air         smoke and haze as Volumes over their .vdb files, fires as SphereLights
     /World/Guides      where the animals go (trails, ranges, water): purpose guide, never rendered
     /World/Cameras, /World/Lights, /World/Materials
