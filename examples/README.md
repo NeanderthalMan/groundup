@@ -7,6 +7,9 @@ then a site-kit scene spec. None of them needs Blender unless you ask for a rend
     python3 examples/build_site.py cadiz_bay    # one site
     BLENDER=/path/to/blender python3 examples/run_all.py --render   # also a quick still each
 
+    python3 examples/build_site.py upland_valley --near   # eye-height cameras, fine ground, grass
+    python3 src/groundup/site_credits.py examples/out/cadiz_bay/scene   # its sources and licences
+
 `examples/out/` is not committed. Each site writes `erosion/`, `ecosystem/`, `scene/` (the job
 folder: `spec.json` and its grids) and `sheets/` (erosion and ecosystem sheets, with Pillow).
 

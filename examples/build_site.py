@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build one example site through the layers: ground, erosion, ecosystem, scene spec.
 
-    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets]
+    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets] [--near] [--hero LIB] [--overrides FILE ...]
 
 SITE is one of examples/sites.py's SITES (coastal_cove, upland_valley, cadiz_bay). Writes,
 under DIR/SITE (default examples/out/SITE):
@@ -28,8 +28,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import sites as S  # noqa: E402  (also puts the library on sys.path)
+import ecosystem_fauna as EF  # noqa: E402
 import ecosystem_kit as X  # noqa: E402
 import erosion_kit as EK  # noqa: E402
+import site_grass as GS  # noqa: E402
+import site_ground as GR  # noqa: E402
+import site_overrides as OV  # noqa: E402
 import site_scene_kit as K  # noqa: E402
 
 # community key -> the scatter kinds its trees draw from: [(kind, weight, (h0, h1) m)]
@@ -52,11 +56,12 @@ def _sha(path):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def build(name, out_root, render=False, sheets=True, log=print):
+def build(name, out_root, render=False, sheets=True, log=print, overrides=(), near=False, hero=None):
     site = S.SITES[name]
     ctx, step = site["ctx"], site["step"]
     out = os.path.join(out_root, name)
     os.makedirs(out, exist_ok=True)
+    notes = OV.load(*overrides)                              # art direction: the site's file, then the shot's
 
     # 1. ground and erosion
     z0, dem, x0, y0 = site["ground"]()
@@ -75,14 +80,21 @@ def build(name, out_root, render=False, sheets=True, log=print):
     if land is not None:                                      # nothing grows under the sea
         res["community"] = X.np.where(land, res["community"], 0.0)
         res["cover"] = X.np.where(land, res["cover"], 0.0)
+    table = X.communities_of(ctx.name)
+    notes.fields({"cover": res["cover"], "community": res["community"]}, x0, y0, step,
+                 codes={c["key"]: c["code"] for c in table})
     eman = X.write(os.path.join(out, "ecosystem"), res, x0, y0, step, ctx.name,
                    {"erosion": EK.ErodedField(os.path.join(out, "erosion")).provenance(),
                     "tool": "examples/build_site.py"})
-    table = X.communities_of(ctx.name)
     ha = X.areas(res, step, table)
     log("[site] %s ecosystem: %s; community sha %s" % (
         name, ", ".join("%s %.0f ha" % (k, v) for k, v in ha.items() if v >= 1),
         eman["fields"]["community"]["sha256"][:12]))
+
+    fauna = EF.run(er, {k: res[k] for k in ("community", "cover", "aet", "saturated")}, step, table)
+    EF.write(os.path.join(out, "ecosystem"), fauna, {"tool": "examples/build_site.py"})
+    log("[site] %s fauna: %s ha of horse range, %d watering points, %d paths" % (
+        name, fauna["figures"]["horse_range_ha"], fauna["figures"]["water_points"], fauna["figures"]["paths"]))
 
     # 3. the scene spec
     sc = os.path.join(out, "scene")
@@ -107,6 +119,7 @@ def build(name, out_root, render=False, sheets=True, log=print):
                "shading": {"zones": zones, "land_zones": [], "fields": None}}
     if dem is not None:
         terrain["dem"] = {"dataset": "ETOPO 2022 15 arc-second", "citation": site.get("dem_citation"),
+                          "licence": K.ETOPO["licence"],
                           "box_latlon": list(S.CADIZ_BOX), "centre_latlon": list(S.CADIZ_CENTRE)}
 
     rnd = random.Random(11)
@@ -134,6 +147,7 @@ def build(name, out_root, render=False, sheets=True, log=print):
                     scat.reeds(u, v, zz, rnd)
                 else:
                     scat.tree(u, v, zz, rnd, group=TREES[key])
+    notes.scatter(scat)
     scatter = scat.write(sc, 11, "examples/build_site.py: trees from ecosystem cover, seed 11")
 
     span = nx * step
@@ -155,11 +169,49 @@ def build(name, out_root, render=False, sheets=True, log=print):
         "terrain": terrain,
         "scatter": scatter,
         "sea": site["sea"],
-        "sun": site["sun"],
+        "sun": dict(site["sun"]),
         "cameras": cameras,
         "render": {"engine": "CYCLES", "samples": 12, "resolution": [960, 540], "stamp": True,
                    "contact_sheet": False},
     }
+    ground = lambda u, v: z[min(ny - 1, max(0, int(round((v - y0) / step)))), min(nx - 1, max(0, int(round((u - x0) / step))))]
+    EF.write_guides(sc, spec, EF.guides(fauna, step, x0, y0, height=ground),
+                    "GENERATED: ecosystem_fauna on this site's ecosystem run")
+    if notes:
+        spec["overrides"] = notes.manifest()
+        for o in spec["overrides"]:
+            log("[site] %s override %s (%s): %s" % (name, o["name"], o["file"], o["changed"] or "changed nothing"))
+    if near:
+        # stand a third of the way down the longest daily path to water, looking along it
+        g = max(EF.guides(fauna, step, x0, y0)["paths"], key=lambda p: p["length_m"])["points"]
+        at, to = g[len(g) // 3], g[min(len(g) - 1, len(g) // 3 + max(2, int(120 / step)))]
+        herd = GR.herd_paths(EF.guides(fauna, step, x0, y0))
+        spec["rivers"] = GR.trace_rivers(er, x0, y0, step, sea_level=0.0 if site["sea"] else None)
+        cam = {"name": "ground", "eye": [at[0], at[1], ground(*at[:2]) + 1.7],
+               "target": [to[0], to[1], ground(*to[:2]) + 1.0], "lens": 28, "eye_m": 1.7}
+        cameras.append(cam)
+        eyes = [cam]
+        if spec["rivers"]:                                   # and one on the longest stream's bank, looking up it
+            r = max(spec["rivers"], key=lambda r: len(r["points"]))["points"]
+            k = 2 * len(r) // 3
+            (e, n, w), (e1, n1, _) = r[k], r[max(0, k - 4)]
+            s = X.np.hypot(e1 - e, n1 - n)
+            off = w / 2 + 1.5
+            eyes.append({"name": "stream", "eye": [float(e - (n1 - n) / s * off), float(n + (e1 - e) / s * off), ground(e, n) + 1.7],
+                         "target": [e1, n1, ground(e1, n1)], "lens": 28, "eye_m": 1.7})
+            cameras.append(eyes[1])
+        fine = GR.Ground(sc, spec, GR.fields_of(er, res, x0, y0, step), notes, paths=herd)
+        for c in eyes:                                       # over the refined ground, not the grid's
+            c["eye"][2] = float(fine.eval(*(X.np.array([x]) for x in c["eye"][:2]))[0][0]) + 1.7
+        gr = GR.refine(sc, spec, GR.fields_of(er, res, x0, y0, step), notes, paths=herd)
+        blades = GS.sow(sc, spec, gr)
+        log("[site] %s ground cover: %d clumps" % (name, blades))
+        n = spec["terrain"]["near"]
+        log("[site] %s ground: %d cells, finest %.2f m, eyes %s m up; sha %s" % (
+            name, n["counts"]["cells"], gr.p["finest_m"], n["cameras"], n["sha256"]["verts"][:12]))
+    if hero:
+        K.hero_attach(spec["scatter"]["kinds"], sc, hero, {"oak": "oak"})
+    K.resolve_sun(spec, ctx)                                 # a dated sun takes the site's latitude and orbit
     with open(os.path.join(sc, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=1, sort_keys=True)
     log("[site] %s scene: %d scatter items; spec sha %s" % (
@@ -189,11 +241,16 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(HERE, "out"))
     ap.add_argument("--render", action="store_true", help="render the scene in Blender ($BLENDER)")
     ap.add_argument("--no-sheets", action="store_true")
+    ap.add_argument("--near", action="store_true",
+                    help="add an eye-height camera and refine the ground toward it (site_ground.py)")
+    ap.add_argument("--hero", metavar="LIB", help="draw oaks near the camera from the heroes baked in LIB (proclib_hero.py)")
+    ap.add_argument("--overrides", action="append", default=[], metavar="FILE",
+                    help="an art-direction file (site_overrides.py); give the site's first, then the shot's")
     a = ap.parse_args(argv)
     if EK.np is None:
         print("numpy is needed for the erosion and ecosystem layers")
         return 2
-    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets)
+    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets, overrides=a.overrides, near=a.near, hero=a.hero)
 
 
 if __name__ == "__main__":

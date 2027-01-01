@@ -12,6 +12,7 @@ PNG job that carries none of it. Without Blender that half prints a SKIP line.
 import array
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import site_context as SC  # noqa: E402
 import site_scene_kit as K  # noqa: E402
 
 fails, ran = [], []
@@ -81,6 +83,97 @@ def rule_checks():
           "smooth passes through its keys and holds outside them")
     check(xs[3] < 0.5 and abs((xs[13] - xs[12]) - (xs[12] - xs[11])) < 0.05,
           "smooth starts from rest and keeps its speed through a middle key")
+
+
+def sun_checks():
+    near = lambda a, b, tol=1e-6: abs(a - b) < tol
+    ctx = SC.SiteContext(name="t", lat=41.4, orbit=(23.44, 0.0167, 282.9), climate={"orbit": "today"}, communities=[])
+    for date, hour in (("06-21", 12.0), ("03-02", 7.25), ("12-21", 15.5)):
+        spec = K.resolve_sun({"sun": {"date": date, "hour": hour}}, ctx)
+        s = spec["sun"]
+        # the textbook altitude and azimuth, from sun_on_day's declination
+        dec = math.radians(SC.sun_on_day(SC.day_of_year(date) + hour / 24, ctx.orbit)[0])
+        phi, H = math.radians(ctx.lat), math.radians(15 * (hour - 12))
+        alt = math.asin(math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(H))
+        az = math.degrees(math.acos(max(-1, min(1, (math.sin(dec) - math.sin(alt) * math.sin(phi))
+                                                / (math.cos(alt) * math.cos(phi))))))
+        az = az if hour <= 12 else 360 - az
+        check(near(s["elevation_deg"], math.degrees(alt), 1e-3) and near(s["azimuth_deg"], az, 1e-2),
+              "%s %g h: the sun stands at %.3f, %.3f: %s" % (date, hour, az, math.degrees(alt), s))
+        check(s["derived"]["lat"] == 41.4 and "today" in s["derived"]["source"] and "sky" in spec["world"],
+              "what was derived is recorded: %s" % s)
+        check(K.render_problems(dict(spec, cameras=[])) == [], "the resolved job is sound")
+    own = {"sun": {"azimuth_deg": 90, "elevation_deg": 30, "date": "06-21", "hour": 5}}
+    check(K.resolve_sun(json.loads(json.dumps(own)), ctx) == own, "an explicit sun wins")
+    plain = {"sun": {"azimuth_deg": 90, "elevation_deg": 30}}
+    check(K.resolve_sun(json.loads(json.dumps(plain)), ctx) == plain, "a job without a date is untouched")
+    lit = K.resolve_sun({"sun": {"date": 171, "hour": 12, "energy": 3, "color": "#ffffff"},
+                         "world": {"hdri": {"file": "x"}}}, ctx)
+    check(lit["sun"]["energy"] == 3 and lit["sun"]["derived"]["given"] == ["energy", "color"]
+          and "sky" not in lit["world"], "a given energy, colour and HDRI stay")
+    for bad in ({"date": "06-21"}, {"date": "02-30", "hour": 1}, {"date": "06-21", "hour": 25},
+                {"date": "06-21", "hour": 9, "azimuth_deg": 3}, {"date": "06-21", "hour": 9, "keys": [{"frame": 1}]}):
+        check(refused(K.resolve_sun, {"sun": bad}, ctx), "a dated sun refuses %s" % bad)
+    for bad in ({"sun": {"date": "06-21", "hour": 9}}, {"world": {"sky": {"haze": 1}}}, {"world": {"sky": {"air": -1}}},
+                {"world": {"sky": {}, "hdri": {"file": "x"}}}):
+        check(K.render_problems(dict({"cameras": [], "sun": {"azimuth_deg": 1, "elevation_deg": 1}}, **bad)) != [],
+              "a job refuses %s" % bad)
+    e = [K.clear_sun(x)[0] for x in (-1, 2, 10, 40, 90)]
+    check(e[0] == 0 and e == sorted(e) and 7 < e[-1] < 9 and K.clear_sun(5)[1] > "#ff" and K.clear_sun(5)[1][5:] < "80",
+          "the sun dims and reddens toward the horizon: %s %s" % (e, K.clear_sun(5)))
+
+
+PLUME = {"name": "forge", "kind": "plume", "at": [-6, 14, 2], "radius_m": 0.8, "height_m": 14, "seed": 3}
+HEARTH = {"name": "hearth", "kind": "plume", "at": [6, 16, 3], "radius_m": 0.6, "height_m": 9, "wind_ms": [-1, 0.5]}
+MIST = {"name": "mist", "kind": "haze", "bounds": [-50, -50, 50, 50], "visibility_m": 300, "falloff_m": 4}
+COALS = {"name": "coals", "at": [0, 8, 1.0], "lumens": 400000, "ember_m": 1.0, "flicker": 0.5}
+
+
+def air_rules():
+    R = K.render_rules()
+    v = R["volume_config"]({"volumes": [PLUME, MIST]})
+    check(v[0]["voxel_m"] == 0.8 / 3 and v[1]["patchy"] == 0.35 and R["volume_config"]({}) == [], "volumes fill their defaults")
+    for bad in (dict(PLUME, kind="fog"), dict(PLUME, at=[0, 0]), dict(PLUME, radius_m=0), dict(PLUME, turbulence=1),
+                dict(PLUME, name="../x"), dict(PLUME, smell=1), dict(MIST, bounds=[1, 0, 0, 1]), dict(PLUME, seed=1.5)):
+        check(refused(R["volume_config"], {"volumes": [bad]}), "volumes refuse %s" % bad)
+    check(refused(R["volume_config"], {"volumes": [PLUME, PLUME]}), "two volumes of one name are refused")
+    f = R["fire_config"]({"fires": [COALS]})[0]
+    for bad in ({"name": "x", "at": [0, 0, 0]}, dict(COALS, lumens=-1), dict(COALS, flicker=2)):
+        check(refused(R["fire_config"], {"fires": [bad]}), "fires refuse %s" % bad)
+    lv = [R["fire_level"](f, t / 24.0) for t in range(240)]
+    check(0.5 <= min(lv) < 0.85 and 1.15 < max(lv) <= 1.5 and max(abs(a - b) for a, b in zip(lv, lv[1:])) < 0.5,
+          "a fire wavers about 1 without jumping: %s..%s" % (min(lv), max(lv)))
+    check(lv != [R["fire_level"](dict(f, seed=2), t / 24.0) for t in range(240)], "two seeds waver apart")
+
+
+def air_checks(run, job, tmp):
+    d = job("air", frames=[1, 3], samples=8)
+    with open(os.path.join(d, "spec.json")) as fh:
+        sp = json.load(fh)
+    sp.update(volumes=[PLUME, HEARTH, MIST], fires=[COALS], world={"strength": 0.02}, sun={"azimuth_deg": 0, "elevation_deg": 5, "energy": 0.05})
+    sp["render"]["exposure"] = 1.0
+    with open(os.path.join(d, "spec.json"), "w") as fh:
+        json.dump(sp, fh)
+    check(run(d, os.path.join(tmp, "a0"))[0] == 2, "a job with unbaked volumes exits 2")
+    import site_volumes as V
+    V.bake(d, log=lambda *_: None)
+    vd = os.path.join(d, "volumes")
+    first = {f: sha(os.path.join(vd, f)) for f in sorted(os.listdir(vd))}
+    V.bake(d, log=lambda *_: None)
+    check(first == {f: sha(os.path.join(vd, f)) for f in sorted(os.listdir(vd))} and len(first) == 7,
+          "two bakes write the same bytes, a file a frame: %s" % sorted(first))
+    check(len({h for f, h in first.items() if f.startswith("forge")}) == 3, "the plume moves")
+    rc, r, log = run(d, os.path.join(tmp, "a1"), "--cameras", "fixed")
+    check(rc == 0, "smoke, haze and a fire render: exit %s %s" % (rc, log))
+    if r:
+        check(len({sha(os.path.join(tmp, "a1", n)) for n in r["renders"]}) == 3, "the picture moves with them")
+    sp["volumes"] = []
+    clear = job("clear", frames=[1, 1])
+    with open(os.path.join(clear, "spec.json"), "w") as fh:
+        json.dump(sp, fh)
+    run(clear, os.path.join(tmp, "a2"), "--cameras", "fixed", "--frames", "1")
+    check(sha(os.path.join(tmp, "a2", "render_fixed.0001.png")) != sha(os.path.join(tmp, "a1", "render_fixed.0001.png")),
+          "the smoke is in the picture")
 
 
 def write_job(d, show_m=33, **render):
@@ -205,6 +298,23 @@ def blender_checks(exe):
               and all(sha(os.path.join(tmp, "x1", n)) == sha(os.path.join(tmp, "x2", n)) for n in a["renders"]),
               "an EXR sequence writes the same bytes twice")
 
+        # the physical sky: a low sun's sky is not the flat world, it is brighter on the sun's side
+        d = job("sky", output={"passes": ["environment"], "colorspace": "Linear Rec.709"})
+        sp = json.load(open(os.path.join(d, "spec.json")))
+        sp["sun"], sp["world"] = {"date": "03-20", "hour": 7.0}, {}
+        K.resolve_sun(sp, SC.SiteContext(name="t", lat=41.4, orbit=(23.44, 0.0167, 282.9), climate={}, communities=[]))
+        sp["cameras"] = [{"name": n, "eye": [0, 0, 60], "target": [x, 0, 80], "lens": 28}
+                         for n, x in (("east", 100), ("west", -100))]
+        json.dump(sp, open(os.path.join(d, "spec.json"), "w"))
+        rc, r, log = run(d, os.path.join(tmp, "k"))
+        check(rc == 0, "the sky job renders: exit %s %s" % (rc, log))
+        got = r and read(*[os.path.join(tmp, "k", "render_%s.exr" % n) for n in ("east", "west")])
+        if got:
+            e, w = [g["px"][next(c for c in g["channels"] if c.endswith("Combined.G"))][2] for g in got]
+            check(e > 1.2 * w > 0, "a morning sky is brighter to the east: %s, %s" % (e, w))
+
+        air_checks(run, job, tmp)
+
         # a job that asks for none of it, and the refusals
         rc, r, log = run(job("png"), os.path.join(tmp, "p"))
         check(rc == 0 and r["renders"] == ["render_dolly.png", "render_fixed.png"] and r["previews"] == []
@@ -255,6 +365,8 @@ def exr_checks(result, aces, lin):
 
 def main():
     rule_checks()
+    sun_checks()
+    air_rules()
     exe = K.find_blender()
     if exe:
         blender_checks(exe)

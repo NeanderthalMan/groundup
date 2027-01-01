@@ -47,7 +47,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-KIT_VERSION = 7
+KIT_VERSION = 8
 T0 = time.time()
 
 
@@ -946,6 +946,143 @@ def _humped_bridge(p, xs, under):
     return v, f, s
 
 
+# ── street and workshop props (v8): shares only, like every scatter prototype ──
+def _proto_heap(p):
+    """A heap of lumps: a low uneven cone with ``lumps`` pieces half sunk in it. ``seed`` picks which."""
+    seed, n, m = int(p.get("seed", 1)), 14, int(p.get("lumps", 60))
+    rnd = lambda k: (math.sin(seed * 12.9898 + k * 78.233) * 43758.5453) % 1.0
+    top = lambda r: .74 * (1 - r) ** 1.15                        # the cone's height at a share of its radius
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(.94, 0), (.72, top(.76)), (.45, top(.48)), (.2, top(.22)), (0, .7)], n, 0)
+    for k in range(m):
+        r, a, big = .9 * math.sqrt(rnd(3 * k)), 2 * math.pi * rnd(3 * k + 1), (.05 + .07 * rnd(3 * k + 2)) * float(p.get("size", 1.0))
+        cx, cy, cz = .5 * r * math.cos(a) * .93, .5 * r * math.sin(a) * .93, top(r)
+        t, b, f0 = a + 6 * rnd(k + 500), len(v), len(f)
+        pts = [(big * math.cos(t + j * math.pi / 2) * (.7 + .6 * rnd(5 * k + j)), big * math.sin(t + j * math.pi / 2) * (.7 + .6 * rnd(5 * k + j + 9)), 0) for j in range(4)]
+        for x, y, z in pts + [(0, 0, 1.5 * big), (0, 0, -1.5 * big)]:
+            v.append((max(-.5, min(.5, cx + x)), 0, max(-.5, min(.5, cy + y)), 0, max(0.0, min(1.0, cz + z)), 0))
+        for j in range(4):
+            i = (j + 1) % 4
+            f += [(b + j, b + i, b + 4), (b + i, b + j, b + 5)]
+            s += [1, 1]
+        _orient(v, f, s, f0)
+    return v, f, s
+
+
+def _proto_anvil(p):
+    """An anvil (slot 1) on its stump: a foot, a waist, a face and a tapering horn along +w."""
+    v, f, s = [], [], []
+    _lathe_at(v, f, s, [(1, 0), (.94, .5), (.97, .58)], 10, 0, -.06, 0, .62, 1.0)
+    for x0, x1, y, z0, z1 in ((-.3, .18, .26, .58, .66), (-.2, .08, .15, .66, .8), (-.36, .2, .2, .8, 1.0)):
+        _closed_box(v, f, s, (x0, 0), (x1, 0), (-y, 0), (y, 0), (z0, 0), (z1, 0), 1)
+    _prism(v, f, s, [(.2, 0, y, 0, z, 0) for y, z in ((-.2, .84), (.2, .84), (.2, 1), (-.2, 1))],
+           [(.5, 0, y, 0, z, 0) for y, z in ((-.03, .96), (.03, .96), (.03, 1), (-.03, 1))], 1)
+    return v, f, s
+
+
+def _proto_bellows(p):
+    """A forge bellows on its frame: two boards (slot 0) hinged at the nozzle, pleated hide between (slot 1)."""
+    v, f, s = [], [], []
+    for x in (-.42, .1):
+        for y in (-.4, .4):
+            _closed_box(v, f, s, (x - .04, 0), (x + .04, 0), (y - .06, 0), (y + .06, 0), (0, 0), (.5, 0), 0)
+    _closed_box(v, f, s, (-.5, 0), (.22, 0), (-.5, 0), (.5, 0), (.45, 0), (.52, 0), 0)
+    n = max(1, int(p.get("pleats", 4)))
+    for k in range(2 * n):                                     # each pleat goes out and in again
+        a, b = k / (2.0 * n), (k + 1) / (2.0 * n)
+        ya, yb = ((.36, .46) if k % 2 == 0 else (.46, .36))
+        ring = lambda t, y: [(-.46, 0, -y, 0, .52 + .4 * t, 0), (-.46, 0, y, 0, .52 + .4 * t, 0),
+                             (.2, 0, y * .5, 0, .52 + .1 * t, 0), (.2, 0, -y * .5, 0, .52 + .1 * t, 0)]
+        _prism(v, f, s, ring(a, ya), ring(b, yb), 1)
+    _prism(v, f, s, [(-.5, 0, -.5, 0, .92, 0), (-.5, 0, .5, 0, .92, 0), (.22, 0, .3, 0, .62, 0), (.22, 0, -.3, 0, .62, 0)],
+           [(-.5, 0, -.5, 0, 1, 0), (-.5, 0, .5, 0, 1, 0), (.22, 0, .3, 0, .68, 0), (.22, 0, -.3, 0, .68, 0)], 0)
+    _prism(v, f, s, [(.2, 0, y, 0, z, 0) for y, z in ((-.12, .48), (.12, .48), (.12, .64), (-.12, .64))],
+           [(.5, 0, y, 0, z, 0) for y, z in ((-.05, .5), (.05, .5), (.05, .58), (-.05, .58))], 0)
+    return v, f, s
+
+
+def _proto_trough(p):
+    """A trough hewn from one piece, standing on two blocks, and what it holds (slot 1)."""
+    v, f, s = [], [], []
+    for x in (-.34, .34):
+        _closed_box(v, f, s, (x - .07, 0), (x + .07, 0), (-.42, 0), (.42, 0), (0, 0), (.18, 0), 0)
+    _closed_box(v, f, s, (-.5, 0), (.5, 0), (-.5, 0), (.5, 0), (.18, 0), (.36, 0), 0)
+    for x0, x1, y0, y1 in ((-.5, .5, -.5, -.36), (-.5, .5, .36, .5), (-.5, -.43, -.36, .36), (.43, .5, -.36, .36)):
+        _closed_box(v, f, s, (x0, 0), (x1, 0), (y0, 0), (y1, 0), (.36, 0), (1, 0), 0)
+    _closed_box(v, f, s, (-.43, 0), (.43, 0), (-.36, 0), (.36, 0), (.36, 0), (float(p.get("full", .85)), 0), 1)
+    return v, f, s
+
+
+def _proto_barrel(p):
+    """A staved barrel, bellied, with four hoops standing proud (slot 1) and a head set below the rim."""
+    n = int(p.get("seg", 14))
+    belly = lambda z: .8 + .16 * (1 - (2 * z - 1) ** 2)
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(belly(z), z) for z in (0, .2, .35, .5, .65, .8, 1)] + [(.72, 1), (.72, .95)], n, 0)
+    for z in (.06, .27, .68, .89):
+        a, b = belly(z), belly(z + .05)
+        _lathe(v, f, s, [(a - .02, z), (a + .035, z), (b + .035, z + .05), (b - .02, z + .05)], n, 1)
+    return v, f, s
+
+
+def _proto_basket(p):
+    """A woven basket, its courses stepping in and out, heaped with something (slot 1)."""
+    n, v, f, s = int(p.get("seg", 12)), [], [], []
+    prof = []
+    for k in range(7):
+        z = k / 7.5
+        r = .66 + .3 * z ** .7
+        prof += [(r, z), (r + .035, z + .06)]
+    top = prof[-1][0]
+    _lathe(v, f, s, prof + [(top, .93), (top - .1, .93), (top - .1, .8)], n, 0)
+    _lathe(v, f, s, [(top - .12, .78), (top - .14, .9), (.35, .98), (0, 1)], n, 1)
+    return v, f, s
+
+
+def _proto_pot(p):
+    """A thrown pot: a narrow foot, a shoulder, a neck and a turned-out lip, dark inside (slot 1)."""
+    n, v, f, s = int(p.get("seg", 14)), [], [], []
+    _lathe(v, f, s, [(.42, 0), (.72, .16), (.96, .42), (1, .58), (.86, .75), (.52, .87), (.46, .92), (.6, 1), (.5, 1), (.38, .92)], n, 0)
+    _lathe(v, f, s, [(.37, .915), (.37, .925)], n, 1)
+    return v, f, s
+
+
+def _proto_bench(p):
+    """A plank bench on two splayed trestles."""
+    v, f, s = [], [], []
+    _closed_box(v, f, s, (-.5, 0), (.5, 0), (-.5, 0), (.5, 0), (.86, 0), (1, 0), 0)
+    for x in (-.38, .38):
+        for y in (-1, 1):
+            _prism(v, f, s, [(x + a, 0, .44 * y + b, 0, 0, 0) for a, b in ((-.025, -.06), (.025, -.06), (.025, .06), (-.025, .06))],
+                   [(x + a, 0, .24 * y + b, 0, .86, 0) for a, b in ((-.025, -.06), (.025, -.06), (.025, .06), (-.025, .06))], 0)
+        _closed_box(v, f, s, (x - .02, 0), (x + .02, 0), (-.34, 0), (.34, 0), (.38, 0), (.5, 0), 0)
+    return v, f, s
+
+
+def _proto_hanging_cloth(p):
+    """Cloths (slot 1) over a sagging line between two posts; ``n`` of them, each falling in folds."""
+    v, f, s = [], [], []
+    for x in (-.49, .49):
+        _closed_box(v, f, s, (x - .01, 0), (x + .01, 0), (-.1, 0), (.1, 0), (0, 0), (1, 0), 0)
+    sag = lambda x: .95 - .08 * (1 - (x / .48) ** 2)
+    xs = [-.48 + .96 * k / 8 for k in range(9)]
+    for a, b in zip(xs, xs[1:]):                               # the line itself
+        sq = ((-.02, -.006), (.02, -.006), (.02, .006), (-.02, .006))
+        _prism(v, f, s, [(a, 0, y, 0, sag(a) + z, 0) for y, z in sq], [(b, 0, y, 0, sag(b) + z, 0) for y, z in sq], 0)
+    n = max(1, int(p.get("n", 3)))
+    for i in range(n):
+        x0, x1 = -.45 + .9 * i / n + .02, -.45 + .9 * (i + 1) / n - .02
+        drop, m = (.55, .72, .48, .64)[i % 4], 12
+        for k in range(m):
+            a, b = x0 + (x1 - x0) * k / m, x0 + (x1 - x0) * (k + 1) / m
+            fold = lambda x: .34 * math.sin((x - x0) / (x1 - x0) * 5 * math.pi + i)
+            row = lambda x, q: [(x, 0, q * fold(x) - .05, 0, 0, 0), (x, 0, q * fold(x) + .05, 0, 0, 0)]
+            zt, zb = (sag(a) + sag(b)) / 2, (sag(a) + sag(b)) / 2 - drop
+            quad = lambda q, z: [(t[0], 0, t[2], 0, z, 0) for t in (row(a, q)[0], row(b, q)[0], row(b, q)[1], row(a, q)[1])]
+            _prism(v, f, s, quad(1.0, zb), quad(.1, zt), 1)
+    return v, f, s
+
+
 ARCHETYPES = {
     "turfhouse": _arch_turfhouse, "stack": _arch_stack,
     "box": _arch_box, "pyramid": _arch_pyramid, "house": _proto_house, "bridge": _arch_bridge,
@@ -963,9 +1100,13 @@ ARCHETYPES = {
     "figure": _proto_figure, "smoke": _proto_smoke, "puff": _proto_puff, "post": _proto_post,
     "sheerlegs": _proto_sheerlegs,
     "beast": _proto_beast, "cart": _proto_cart, "scaffold": _proto_scaffold,
+    # street and workshop props (v8)
+    "heap": _proto_heap, "anvil": _proto_anvil, "bellows": _proto_bellows, "trough": _proto_trough, "barrel": _proto_barrel,
+    "basket": _proto_basket, "pot": _proto_pot, "bench": _proto_bench, "hanging_cloth": _proto_hanging_cloth,
 }
 SCATTER_PROTOS = ("conifer", "broadleaf", "palm", "shrub", "reeds", "hull", "rack",
-                  "stone_stack", "fire_pit", "boulder")
+                  "stone_stack", "fire_pit", "boulder", "heap", "anvil", "bellows", "trough", "barrel", "basket",
+                  "pot", "bench", "hanging_cloth")
 YARD_PROTOS = ("fence_run", "cargo_stack", "log_pile", "sledge", "mound", "kiln", "slipway",
                "figure", "smoke", "post", "sheerlegs", "beast", "cart", "scaffold")
 # slack pole-frame shelters, registered apart from the table above so a sibling
@@ -1069,7 +1210,13 @@ def frame_config(spec):
             raise ValueError("render.motion_blur needs render.frames")
     for c in spec.get("cameras", []):
         check_keys("camera %s" % c["name"], c, camera_fields(c))
-    check_keys("sun", spec.get("sun") or {}, SUN_FIELDS)
+    sun = spec.get("sun") or {}
+    if ("date" in sun or "hour" in sun) and not ("azimuth_deg" in sun and "elevation_deg" in sun):
+        raise ValueError("sun: a date and hour still need site_scene_kit.resolve_sun to turn them "
+                         "into azimuth_deg and elevation_deg")
+    check_keys("sun", sun, SUN_FIELDS)
+    if not _number(r.get("exposure", 0.0)) or abs(r.get("exposure", 0.0)) > 20:
+        raise ValueError("render.exposure is in stops, from -20 to 20")
     return {"frames": list(fr) if fr is not None else None, "fps": fps, "shutter": shutter}
 
 
@@ -1085,6 +1232,109 @@ def frames_arg(text, frames):
     if not frames[0] <= got[0] <= got[1] <= frames[1]:
         raise ValueError("--frames %s is not inside the job's %d-%d" % (text, frames[0], frames[1]))
     return got
+
+
+# ``world.sky``: 1 is a clear day's air, aerosol and ozone; strength scales the sky's own units
+# to the kit's sun lamp, whose energy is 7 for a clear overhead sun (site_scene_kit.clear_sun).
+SKY_DEFAULTS = {"air": 1.0, "aerosol": 1.0, "ozone": 1.0, "altitude_m": 0.0, "strength": 7.0 / 131.1}
+
+
+def sky_config(world):
+    """``world.sky`` with its defaults filled in, or None without one."""
+    sky = world.get("sky")
+    if sky is None:
+        return None
+    if not isinstance(sky, dict):
+        raise ValueError("world.sky must be an object")
+    if world.get("hdri"):
+        raise ValueError("world has both a sky and an hdri; keep one")
+    extra = sorted(set(sky) - set(SKY_DEFAULTS))
+    if extra:
+        raise ValueError("world.sky: a sky has no %s (known: %s)" % (", ".join(extra), ", ".join(SKY_DEFAULTS)))
+    c = dict(SKY_DEFAULTS, **sky)
+    for k, v in c.items():
+        if not _number(v) or v < 0 or (k in ("air", "aerosol", "ozone") and v > 10):
+            raise ValueError("world.sky.%s is out of range: %r" % (k, v))
+    return c
+
+
+# What hangs in the air (kit v8): ``volumes``, baked to OpenVDB by site_volumes.py, and ``fires``.
+VOLUME_FIELDS = {
+    "plume": {"at": None, "radius_m": 0.6, "height_m": 40.0, "rise_ms": 2.5, "wind_ms": (1.5, 0.0), "spread": 0.18,
+              "density": 1.2, "turbulence": 0.7, "voxel_m": None, "color": "#b9b4ac", "seed": 1},
+    "haze": {"bounds": None, "base": 0.0, "visibility_m": 8000.0, "falloff_m": 60.0, "patchy": 0.35,
+             "color": "#e8ecf0", "seed": 1},
+}
+FIRE_FIELDS = {"at": None, "lumens": None, "temperature_k": 1900.0, "size_m": 0.3, "flicker": 0.25,
+               "ember_m": 0.0, "seed": 1}
+LUMEN_WATTS = 7.0 / 1e5            # the kit's sun, energy 7, is a 100,000 lux noon; lamps share its scale
+
+
+def _fields(who, item, known, extra=()):
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str) \
+            or not item["name"] or item["name"].strip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"):
+        raise ValueError("%s: each needs a name of letters, digits, _ and -" % who)
+    who = "%s %s" % (who, item["name"])
+    bad = sorted(set(item) - set(known) - {"name", "source"} - set(extra))
+    if bad:
+        raise ValueError("%s: does not read %s" % (who, ", ".join(bad)))
+    v = dict(known, **item)
+    for k, n in (("at", 3), ("wind_ms", 2), ("bounds", 4)):
+        if k in known and not (isinstance(v[k], (list, tuple)) and len(v[k]) == n and all(map(_number, v[k]))):
+            raise ValueError("%s: %s must be %d numbers" % (who, k, n))
+    for k in known:
+        if k not in ("at", "wind_ms", "bounds", "color", "voxel_m") and not _number(v[k]):
+            raise ValueError("%s: %s must be a number, not %r" % (who, k, v[k]))
+    for k in ("radius_m", "height_m", "rise_ms", "density", "visibility_m", "falloff_m", "lumens", "size_m"):
+        if k in known and v[k] <= 0:
+            raise ValueError("%s: %s must be above 0" % (who, k))
+    for k in ("turbulence", "patchy", "flicker"):
+        if k in known and not 0 <= v[k] < 1:
+            raise ValueError("%s: %s runs from 0 up to 1" % (who, k))
+    if not isinstance(v["seed"], int) or v["seed"] < 0:
+        raise ValueError("%s: seed must be a whole number from 0 up" % who)
+    return v
+
+
+def _unique(who, items):
+    names = [v["name"] for v in items]
+    if len(set(names)) != len(names):
+        raise ValueError("%s: two have the same name" % who)
+    return items
+
+
+def volume_config(spec):
+    """``volumes`` with every default filled in."""
+    out = []
+    for item in spec.get("volumes") or []:
+        kind = item.get("kind") if isinstance(item, dict) else None
+        if kind not in VOLUME_FIELDS:
+            raise ValueError("volumes: kind must be one of %s, not %r" % (", ".join(VOLUME_FIELDS), kind))
+        v = _fields("volumes", item, VOLUME_FIELDS[kind], ("kind", "file", "sha256"))
+        if kind == "plume":
+            if v["voxel_m"] is None:
+                v["voxel_m"] = v["radius_m"] / 3.0
+            if not _number(v["voxel_m"]) or v["voxel_m"] <= 0 or v["spread"] < 0:
+                raise ValueError("volumes %s: voxel_m must be above 0 and spread not below it" % v["name"])
+        elif not (v["bounds"][0] < v["bounds"][2] and v["bounds"][1] < v["bounds"][3]):
+            raise ValueError("volumes %s: bounds are [e0, n0, e1, n1], the low corner first" % v["name"])
+        out.append(v)
+    return _unique("volumes", out)
+
+
+def fire_config(spec):
+    """``fires`` with every default filled in."""
+    return _unique("fires", [_fields("fires", f, FIRE_FIELDS) for f in spec.get("fires") or []])
+
+
+def fire_level(fire, seconds):
+    """How bright a fire stands at a time, about 1: five sines between 1 and 5 Hz, their rates and
+    phases from its seed, so it never repeats within a shot and never jumps."""
+    def rnd(k):
+        x = math.sin(fire["seed"] * 12.9898 + k * 78.233) * 43758.5453
+        return x - math.floor(x)
+    n = sum(math.sin(2 * math.pi * ((1.0 + 4.0 * rnd(k)) * seconds + rnd(k + 9))) / (1 + k) for k in range(5))
+    return 1.0 + fire["flicker"] * n / (1 + 1 / 2 + 1 / 3 + 1 / 4 + 1 / 5)
 
 
 SUN_FIELDS = {"azimuth_deg": None, "elevation_deg": None, "energy": 7.0}
@@ -1152,6 +1402,62 @@ def keyed_at(item, fields, frame):
         vs = [k.get(n, base[n]) for k in keys]
         out[n] = ([one([v[x] for v in vs]) for x in range(3)] if n in ("eye", "target") else one(vs))
     return out
+
+
+# The wind (kit v8), one field for everything that bends: gusts are waves travelling downwind.
+# Strength is 0 (still) to 1 (as far as a plant bends); a reader multiplies it by its own angle.
+WIND_FIELDS = {"from_deg": 250.0, "speed_ms": 4.0, "gust": 0.6, "seed": 1}
+GRASS_POSES, GRASS_BEND = 12, 1.15                      # poses a clump is baked in, radians at the last
+
+
+def wind_config(spec):
+    """The ``wind`` block whole, or None. ``from_deg`` is a compass bearing, as weather reports."""
+    w = spec.get("wind")
+    if not w:
+        return None
+    bad = sorted(set(w) - set(WIND_FIELDS) - {"source"})
+    if bad:
+        raise ValueError("wind has no %s (known: %s)" % (", ".join(bad), ", ".join(sorted(WIND_FIELDS))))
+    w = dict(WIND_FIELDS, **w)
+    for k in WIND_FIELDS:
+        if isinstance(w[k], bool) or not isinstance(w[k], (int, float)) or not math.isfinite(w[k]):
+            raise ValueError("wind.%s must be a number" % k)
+    if not 0 <= w["speed_ms"] <= 60 or not 0 <= w["gust"] <= 1:
+        raise ValueError("wind needs speed_ms 0 to 60 and gust 0 to 1")
+    return w
+
+
+def wind_waves(w):
+    """(mean strength, [(east, north, per second, phase, strength)]): strength at a place and time
+    is the mean plus each wave's strength * sin(east * e + north * n - per_second * t + phase)."""
+    mean = 1.0 - math.exp(-w["speed_ms"] / 9.0)
+    down = math.radians(w["from_deg"] + 180.0)
+    waves, x = [], (int(w["seed"]) * 48271 + 11) % 2147483647
+    for k, long_m in enumerate((47.0, 29.0, 17.0, 11.0, 6.1, 3.7)):
+        x = x * 48271 % 2147483647                       # a fixed little generator, the same everywhere
+        side = (x / 2147483647.0 - 0.5) * 1.1
+        x = x * 48271 % 2147483647
+        q = 2 * math.pi / long_m
+        waves.append((q * math.sin(down + side), q * math.cos(down + side), q * w["speed_ms"] * 0.8,
+                      2 * math.pi * x / 2147483647.0, mean * w["gust"] * (0.36, 0.3, 0.26, 0.2, 0.12, 0.07)[k]))
+    return mean, waves
+
+
+def wind_at(w, e, n, t):
+    """The wind's strength, 0 to 1, at a place (metres) and time (seconds)."""
+    mean, waves = wind_waves(w)
+    return max(0.0, min(1.0, mean + sum(a * math.sin(x * e + y * n - o * t + p) for x, y, o, p, a in waves)))
+
+
+def bent(v, h, angle):
+    """A point of a plant ``h`` tall once its top leans ``angle`` radians toward +x: the stem is an
+    arc, so it bends more the higher it is and keeps its length."""
+    z = max(0.0, v[2])
+    a = angle * z / h
+    if abs(a) < 1e-6:
+        return (v[0], v[1], v[2])
+    r = h / angle
+    return (r * (1 - math.cos(a)) + v[0] * math.cos(a), v[1], r * math.sin(a) - v[0] * math.sin(a))
 
 
 # ── end render rules ────────────────────────────────────────────────────────────────────
@@ -1225,6 +1531,10 @@ if _unknown:
 try:
     OUTPUT = output_config(spec.get("render") or {})
     TIME = frame_config(spec)
+    VOLUMES, FIRES = volume_config(spec), fire_config(spec)
+    sky_config(spec.get("world") or {})
+    if any("file" not in v for v in VOLUMES):
+        raise ValueError("volumes: not baked yet; run site_volumes.py on the job")
     FRAMES = frames_arg(ARGS["frames"], TIME["frames"]) if "frames" in ARGS else TIME["frames"]
 except ValueError as _exc:
     die(2, str(_exc))
@@ -1259,6 +1569,7 @@ def hexc(h, a=1.0):
 # verdigris, kelp brown, cedar amber, and no blue except the water. Dwelling fill is paler and
 # flatter than any named material, so generated massing never competes with named buildings.
 PALETTE = {
+    "river": ("#3d4a3c", 0.06),
     "white_stone": ("#e9e3d6", 0.7), "basalt": ("#2b2a2a", 0.6), "iron_red": ("#8e3b26", 0.7),
     "grey_block": ("#8d8a84", 0.8), "living_rock": ("#77736c", 0.85), "seawall": ("#7c7972", 0.8),
     "orichalcum": ("#c98a62", 0.3), "bronze": ("#5e8a72", 0.45), "kelp": ("#3a3424", 0.9),
@@ -1500,18 +1811,27 @@ ue, un = T["u_axis_en"]
 ve, vn = T["v_axis_en"]
 X = UG * ue + VG * ve
 Y = UG * un + VG * vn
-verts = np.stack([X, Y, H], axis=-1).reshape(-1, 3)
-ii, jj = np.meshgrid(np.arange(nu - 1), np.arange(nv - 1), indexing="ij")
-a = (ii * nv + jj).ravel()
-quads = np.stack([a, a + nv, a + nv + 1, a + 1], axis=-1)   # wound for +Z normals in the EN frame
+NEAR = T.get("near")                                  # the ground refined toward the cameras (site_ground.py)
+if NEAR:
+    verts = np.fromfile(job_file(NEAR["verts"]), dtype="<f4").reshape(-1, 3)
+    loops = np.fromfile(job_file(NEAR["loops"]), dtype="<i4")
+    sizes = np.fromfile(job_file(NEAR["sizes"]), dtype="u1").astype(np.int32)
+    if sizes.sum() != len(loops) or loops.min() < 0 or loops.max() >= len(verts):
+        die(2, "terrain.near: its files do not belong together")
+else:
+    verts = np.stack([X, Y, H], axis=-1).reshape(-1, 3)
+    ii, jj = np.meshgrid(np.arange(nu - 1), np.arange(nv - 1), indexing="ij")
+    a = (ii * nv + jj).ravel()
+    loops = np.stack([a, a + nv, a + nv + 1, a + 1], axis=-1).ravel()   # wound for +Z normals in the EN frame
+    sizes = np.full(len(a), 4, dtype=np.int32)
 me = bpy.data.meshes.new("terrain")
 me.vertices.add(len(verts))
 me.vertices.foreach_set("co", verts.astype(np.float32).ravel())
-me.loops.add(quads.size)
-me.loops.foreach_set("vertex_index", quads.astype(np.int32).ravel())
-me.polygons.add(len(quads))
-me.polygons.foreach_set("loop_start", (np.arange(len(quads)) * 4).astype(np.int32))
-me.polygons.foreach_set("loop_total", np.full(len(quads), 4, dtype=np.int32))
+me.loops.add(len(loops))
+me.loops.foreach_set("vertex_index", loops.astype(np.int32))
+me.polygons.add(len(sizes))
+me.polygons.foreach_set("loop_start", np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(np.int32))
+me.polygons.foreach_set("loop_total", sizes)
 me.update(calc_edges=True)
 me.validate()
 if me.polygons and me.polygons[len(me.polygons) // 2].normal.z < 0:
@@ -1591,6 +1911,14 @@ for g in EC.get("ground", []):
         idx = np.zeros(len(sel), np.int64)
     mix_ = g.get("mix", 0.7)
     col[sel, :3] = col[sel, :3] * (1 - mix_) + tones[idx % len(tones)] * mix_
+if NEAR:                                              # the grid's colours, read where the finer vertices are
+    det = ue * vn - un * ve
+    gx = np.clip(((verts[:, 0] * vn - verts[:, 1] * ve) / det - T["u0"]) / T["step"], 0, nu - 1)
+    gy = np.clip(((verts[:, 1] * ue - verts[:, 0] * un) / det - T["v0"]) / T["step"], 0, nv - 1)
+    gi, gj = np.minimum(gx.astype(int), nu - 2), np.minimum(gy.astype(int), nv - 2)
+    fx, fy, C = (gx - gi)[:, None], (gy - gj)[:, None], col.reshape(nu, nv, 4)
+    col = ((C[gi, gj] * (1 - fx) + C[gi + 1, gj] * fx) * (1 - fy)
+           + (C[gi, gj + 1] * (1 - fx) + C[gi + 1, gj + 1] * fx) * fy).astype(np.float32)
 attr = me.color_attributes.new("zone", "FLOAT_COLOR", "POINT")
 attr.data.foreach_set("color", col.ravel())
 tmat = bpy.data.materials.new("terrain")
@@ -1600,10 +1928,129 @@ ca = nt.nodes.new("ShaderNodeVertexColor")
 ca.layer_name = "zone"
 nt.links.new(ca.outputs["Color"], nt.nodes["Principled BSDF"].inputs["Base Color"])
 nt.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.95
+# What the near ground is made of: two tones, roughness, and the pattern that breaks it up under
+# the mesh's own cells (noise or stones, its size in cells a metre, its height in metres).
+GROUND_LOOK = {"soil": ("#6b5a44", "#4f422f", 0.95, "noise", 14.0, 0.03), "grass": ("#5d6636", "#948c58", 0.95, "noise", 18.0, 0.07),
+               "scree": ("#918a7e", "#69635a", 0.9, "stones", 4.5, 0.06), "rock": ("#7d786f", "#57534c", 0.85, "noise", 3.2, 0.06),
+               "wet": ("#41392c", "#2d2920", 0.3, "noise", 9.0, 0.006), "silt": ("#9c9079", "#877a63", 0.9, "noise", 30.0, 0.003),
+               "wear": ("#8f7e64", "#786850", 0.92, "noise", 20.0, 0.005)}
+
+
+def ground_nodes(nt, near):
+    """Lay the near ground's materials over the land colouring, by the shares each vertex carries."""
+    names, n_, l_ = near["layer_names"], nt.nodes, nt.links
+    W = np.fromfile(job_file(near["layers"]), dtype="u1").reshape(len(verts), len(names)).astype(np.float32) / 255.0
+    layers = [n for n in names if n in GROUND_LOOK]
+    # each layer is mixed over the ones before it, so it carries its share of what they add up to
+    sofar, over = np.zeros(len(verts), np.float32), {}
+    for n in layers:
+        w = W[:, names.index(n)]
+        if n == "wear":                                   # lies on top of whatever is there
+            over[n] = w
+            continue
+        sofar = sofar + w
+        over[n] = np.where(sofar > 1e-6, w / np.maximum(sofar, 1e-6), 0.0)
+    over["near"] = W[:, names.index("near")]
+    chans, socks = list(over), {}
+    for k in range(0, len(chans), 4):
+        part = chans[k:k + 4]
+        at = me.color_attributes.new("ground_%d" % (k // 4), "FLOAT_COLOR", "POINT")
+        at.data.foreach_set("color", np.stack([over[c] for c in part] + [np.ones(len(verts), np.float32)] * (4 - len(part)), 1).ravel())
+        vc = n_.new("ShaderNodeVertexColor")
+        vc.layer_name = at.name
+        sep = n_.new("ShaderNodeSeparateColor")
+        l_.new(vc.outputs["Color"], sep.inputs["Color"])
+        socks.update(zip(part, [sep.outputs["Red"], sep.outputs["Green"], sep.outputs["Blue"], vc.outputs["Alpha"]]))
+    pos = n_.new("ShaderNodeNewGeometry").outputs["Position"]
+
+    def mix(kind, a, b, fac):
+        m_ = n_.new("ShaderNodeMix")
+        m_.data_type = kind
+        ins = [s for s in m_.inputs if s.enabled]
+        for sock, v in zip(ins, (fac, a, b)):
+            if hasattr(v, "is_output"):
+                l_.new(v, sock)
+            else:
+                sock.default_value = v
+        return next(s for s in m_.outputs if s.enabled)
+
+    def look(layer):
+        c1, c2, rough, kind, scale, high = GROUND_LOOK[layer]
+        key = near.get("materials", {}).get(layer)
+        if key in PALETTE and key not in PBR:
+            c1, rough = PALETTE[key]
+            c2 = c1
+        if key in PBR:
+            cfg = PBR[key]
+            sc = n_.new("ShaderNodeVectorMath")
+            sc.operation = "SCALE"
+            sc.inputs["Scale"].default_value = 1.0 / cfg["tile_m"]
+            l_.new(pos, sc.inputs[0])
+
+            def tex(role, colour):
+                t_ = n_.new("ShaderNodeTexImage")
+                t_.image = bpy.data.images.load(job_file(cfg["maps"][role]["file"]), check_existing=True)
+                t_.image.colorspace_settings.name = "sRGB" if colour else "Non-Color"
+                t_.projection, t_.projection_blend = "BOX", 0.25
+                l_.new(sc.outputs["Vector"], t_.inputs["Vector"])
+                return t_.outputs["Color"]
+            colour = tex("color", True)
+            grey = n_.new("ShaderNodeRGBToBW")            # the map's own light and dark stands for its relief
+            l_.new(colour, grey.inputs["Color"])
+            tall = grey.outputs["Val"]
+            return colour, tex("roughness", False) if "roughness" in cfg["maps"] else rough, tall, high
+        if kind == "stones":
+            t_ = n_.new("ShaderNodeTexVoronoi")
+            t_.inputs["Scale"].default_value = scale
+            l_.new(pos, t_.inputs["Vector"])
+            tone, inv = n_.new("ShaderNodeSeparateColor"), n_.new("ShaderNodeMath")
+            l_.new(t_.outputs["Color"], tone.inputs["Color"])
+            inv.operation = "SUBTRACT"
+            inv.inputs[0].default_value = 1.0
+            l_.new(t_.outputs["Distance"], inv.inputs[1])
+            fac, tall = tone.outputs["Red"], inv.outputs["Value"]
+        else:
+            t_ = n_.new("ShaderNodeTexNoise")
+            t_.inputs["Scale"].default_value, t_.inputs["Detail"].default_value = scale, 6.0
+            l_.new(pos, t_.inputs["Vector"])
+            wide = n_.new("ShaderNodeTexNoise")           # and patches of a metre or two, which carry at a distance
+            wide.inputs["Scale"].default_value, wide.inputs["Detail"].default_value = 0.6, 4.0
+            l_.new(pos, wide.inputs["Vector"])
+            tall, sharp = t_.outputs["Fac"], n_.new("ShaderNodeMapRange")
+            sharp.inputs["From Min"].default_value, sharp.inputs["From Max"].default_value = 0.35, 0.65
+            l_.new(mix("FLOAT", t_.outputs["Fac"], wide.outputs["Fac"], 0.55), sharp.inputs["Value"])
+            fac = sharp.outputs["Result"]
+        return mix("RGBA", hexc(c1), hexc(c2), fac), rough, tall, high
+
+    colour = rough = high = None
+    for n in layers:
+        c_, r_, t_, h_ = look(n)
+        scaled = n_.new("ShaderNodeMath")
+        scaled.operation = "MULTIPLY"
+        l_.new(t_, scaled.inputs[0])
+        scaled.inputs[1].default_value = h_
+        if colour is None:
+            colour, rough, high = c_, r_, scaled.outputs["Value"]
+            continue
+        colour, rough = mix("RGBA", colour, c_, socks[n]), mix("FLOAT", rough, r_, socks[n])
+        high = mix("FLOAT", high, scaled.outputs["Value"], socks[n])
+    b_ = n_["Principled BSDF"]
+    l_.new(mix("RGBA", ca.outputs["Color"], colour, socks["near"]), b_.inputs["Base Color"])
+    l_.new(mix("FLOAT", 0.95, rough, socks["near"]), b_.inputs["Roughness"])
+    bump = n_.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = 1.0           # the heights above are already metres
+    l_.new(socks["near"], bump.inputs["Strength"])
+    l_.new(high, bump.inputs["Height"])
+    l_.new(bump.outputs["Normal"], b_.inputs["Normal"])
+
+
 if hasattr(me, "shade_smooth"):
     me.shade_smooth()
 terrain = link(bpy.data.objects.new("Terrain", me), c_ground, tmat)
 tag(terrain, {"source": T.get("source", "spec.json terrain"), "generated": True})
+if NEAR:
+    ground_nodes(nt, NEAR)
+    tag(terrain, {"near_source": NEAR.get("source", "")})
 
 # sea at z = 0. An inland place sets spec["sea"] = false; the water material stays for rivers
 wm = principled("sea", PALETTE["water"][0], 0.22)
@@ -1618,6 +2065,92 @@ if spec.get("sea", True):
         c.objects.unlink(sea)
     link(sea, c_ground, None)
     sea.data.materials.append(wm)
+
+
+# ── rivers (kit v8): a surface down each line, its ripples running with the water ─────────
+def river_material(colour, rough):
+    mt = bpy.data.materials.new("river")
+    mt.use_nodes = True
+    n_, l_ = mt.node_tree.nodes, mt.node_tree.links
+    b_ = n_["Principled BSDF"]
+    b_.inputs["Base Color"].default_value, b_.inputs["Roughness"].default_value = hexc(colour), rough
+    at = n_.new("ShaderNodeAttribute")
+    at.attribute_name = "flow"                                # metres downstream (less the distance run), across, depth
+    sep = n_.new("ShaderNodeSeparateXYZ")
+    l_.new(at.outputs["Vector"], sep.inputs["Vector"])
+    run = n_.new("ShaderNodeMath")
+    run.operation, run.name = "SUBTRACT", "run"
+    run.inputs[1].default_value = 0.0
+    l_.new(sep.outputs["X"], run.inputs[0])
+    tall = None
+    for along, across, weight in ((0.55, 2.4, 0.030), (2.2, 6.5, 0.008)):   # cells a metre: drawn out downstream
+        xyz, t_, m_ = n_.new("ShaderNodeCombineXYZ"), n_.new("ShaderNodeTexNoise"), n_.new("ShaderNodeMath")
+        for sock, src, k in (("X", run.outputs["Value"], along), ("Y", sep.outputs["Y"], across)):
+            s_ = n_.new("ShaderNodeMath")
+            s_.operation = "MULTIPLY"
+            s_.inputs[1].default_value = k
+            l_.new(src, s_.inputs[0])
+            l_.new(s_.outputs["Value"], xyz.inputs[sock])
+        t_.inputs["Scale"].default_value, t_.inputs["Detail"].default_value = 1.0, 3.0
+        l_.new(xyz.outputs["Vector"], t_.inputs["Vector"])
+        m_.operation = "MULTIPLY_ADD"
+        m_.inputs[1].default_value = weight
+        l_.new(t_.outputs["Fac"], m_.inputs[0])
+        if tall is not None:
+            l_.new(tall, m_.inputs[2])
+        else:
+            m_.inputs[2].default_value = 0.0
+        tall = m_.outputs["Value"]
+    bump = n_.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = 1.0
+    l_.new(tall, bump.inputs["Height"])
+    l_.new(bump.outputs["Normal"], b_.inputs["Normal"])
+    # shallow water shows its bed: clear at the margin, near opaque by half a metre
+    clear = n_.new("ShaderNodeMapRange")
+    clear.inputs["From Max"].default_value = 0.5
+    clear.inputs["To Min"].default_value, clear.inputs["To Max"].default_value = 0.25, 0.9
+    l_.new(sep.outputs["Z"], clear.inputs["Value"])
+    l_.new(clear.outputs["Result"], b_.inputs["Alpha"])
+    return mt, run
+
+
+for rv in spec.get("rivers", []):
+    if "rows" not in rv:
+        die(2, "river %s has no surface yet; run site_ground.refine on the job" % rv.get("name"))
+    if len(rv["rows"]) < 2:
+        continue                                          # out of reach of every camera
+    R_ = np.array(rv["rows"], np.float64)
+    de, dn = np.gradient(R_[:, 0]), np.gradient(R_[:, 1])
+    size = np.maximum(np.hypot(de, dn), 1e-9)
+    across = np.linspace(-1.0, 1.0, 9)
+    half = R_[:, 3:4] * 1.02 + 0.03                       # a little under the bank, so no gap shows
+    px = R_[:, 0:1] - (dn / size)[:, None] * across * half
+    py = R_[:, 1:2] + (de / size)[:, None] * across * half
+    V_ = np.stack([px, py, np.repeat(R_[:, 2:3], 9, 1)], -1).reshape(-1, 3)
+    k_ = (np.arange(len(R_) - 1)[:, None] * 9 + np.arange(8)).ravel()
+    rme = bpy.data.meshes.new(rv["name"])
+    rme.from_pydata(V_.tolist(), [], np.stack([k_, k_ + 9, k_ + 10, k_ + 1], 1)[:, ::-1].tolist())
+    if len(rme.polygons) and rme.polygons[0].normal.z < 0:
+        rme.flip_normals()
+    fl = rme.attributes.new("flow", "FLOAT_VECTOR", "POINT")
+    deep = 0.35 * np.sqrt(R_[:, 3:4]) * (1 - across ** 2)
+    fl.data.foreach_set("vector", np.stack([np.repeat(R_[:, 4:5], 9, 1), across * R_[:, 3:4], deep], -1).astype(np.float32).ravel())
+    rme.shade_smooth()
+    rm, run_ = river_material(*PALETTE["river"])
+    ro = link(bpy.data.objects.new(rv["name"], rme), c_ground, rm)
+    tag(ro, {"source": rv.get("source", "declared in the job's rivers"), "generated": True})
+    if TIME["frames"]:
+        fall = max(0.0, (R_[0, 2] - R_[-1, 2]) / max(R_[-1, 4] - R_[0, 4], 1e-6))
+        speed = rv.get("speed_ms", min(2.5, 0.3 + 8.0 * math.sqrt(fall)))
+        for f in (TIME["frames"][0] - 1, TIME["frames"][1] + 1):
+            run_.inputs[1].default_value = speed * f / float(TIME["fps"])
+            run_.inputs[1].keyframe_insert("default_value", frame=f)
+        ad = rm.node_tree.animation_data
+        cs_ = ad.action.fcurves if hasattr(ad.action, "fcurves") else [
+            fc for layer in ad.action.layers for strip in layer.strips for fc in strip.channelbag(ad.action_slot).fcurves]
+        for fc in cs_:
+            for kp in fc.keyframe_points:
+                kp.interpolation = "LINEAR"
 
 
 # ── sweeps (walls, moles, quays, ribbons) ──────────────────────────────────────────────
@@ -1659,6 +2192,91 @@ for w in spec.get("walls", []):
     o = sweep_mesh(w["props"]["name"], w["rows"])
     link(o, c_walls, mat(w.get("material", "kelp")))
     tag(o, w["props"])
+
+# ── stonework: stones laid on the walls, gates, towers and streets (site_masonry.py) ──
+STONEWORK = spec.get("stonework")
+if not STONEWORK and (spec.get("gates") or spec.get("towers") or any(w.get("masonry") for w in spec.get("walls", []))
+                      or any(x.get("paving") for x in spec.get("lines", []))):
+    die(2, "the spec asks for stonework that is not laid yet; run site_masonry.py on the job")
+
+
+def toned(key):
+    """The material ``key``, its colour multiplied by each stone's own tone and broken up by a fine
+    grain. A ``stone`` pattern is left out: here the stones are real."""
+    name = key + " laid"
+    if name in MATS:
+        return MATS[name]
+    if key in PBR:
+        m = mat(key).copy()
+        m.name = name
+    else:
+        m = principled(name, *PALETTE[key], METALLIC.get(key, 0.0))
+    nt = m.node_tree
+    nd, ln, b = nt.nodes, nt.links, nt.nodes["Principled BSDF"]
+    tone, geo = nd.new("ShaderNodeAttribute"), nd.new("ShaderNodeNewGeometry")
+    tone.attribute_name = "tone"
+    grain, span = nd.new("ShaderNodeTexNoise"), nd.new("ShaderNodeMapRange")
+    grain.inputs["Scale"].default_value, grain.inputs["Detail"].default_value = 9.0, 9.0
+    grain.inputs["Roughness"].default_value = 0.7
+    span.inputs["From Min"].default_value, span.inputs["From Max"].default_value = 0.3, 0.7
+    span.inputs["To Min"].default_value, span.inputs["To Max"].default_value = 0.82, 1.12
+    ln.new(geo.outputs["Position"], grain.inputs["Vector"])
+    ln.new(grain.outputs["Fac"], span.inputs["Value"])
+    stain, wash = nd.new("ShaderNodeTexNoise"), nd.new("ShaderNodeMapRange")       # rain and lichen, across many stones
+    stain.inputs["Scale"].default_value, stain.inputs["Detail"].default_value = 0.7, 5.0
+    wash.inputs["From Min"].default_value, wash.inputs["From Max"].default_value = 0.35, 0.65
+    wash.inputs["To Min"].default_value, wash.inputs["To Max"].default_value = 0.78, 1.08
+    ln.new(geo.outputs["Position"], stain.inputs["Vector"])
+    ln.new(stain.outputs["Fac"], wash.inputs["Value"])
+    half, both = nd.new("ShaderNodeMath"), nd.new("ShaderNodeMath")
+    half.operation = both.operation = "MULTIPLY"
+    ln.new(tone.outputs["Fac"], half.inputs[0])
+    ln.new(span.outputs["Result"], half.inputs[1])
+    ln.new(half.outputs["Value"], both.inputs[0])
+    ln.new(wash.outputs["Result"], both.inputs[1])
+    col, mul = b.inputs["Base Color"], nd.new("ShaderNodeVectorMath")
+    mul.operation = "SCALE"
+    if col.is_linked:
+        ln.new(col.links[0].from_socket, mul.inputs[0])
+    else:
+        mul.inputs[0].default_value = tuple(col.default_value)[:3]
+    ln.new(both.outputs["Value"], mul.inputs["Scale"])
+    ln.new(mul.outputs["Vector"], col)
+    if not b.inputs["Normal"].is_linked:
+        bump = nd.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.45, 0.012
+        ln.new(grain.outputs["Fac"], bump.inputs["Height"])
+        ln.new(bump.outputs["Normal"], b.inputs["Normal"])
+    MATS[name] = m
+    return m
+
+
+if STONEWORK:
+    c_stone = collection("Generated stonework (illustrative)", root)
+    _sw = {k: np.fromfile(job_file(STONEWORK[k]), dtype=t) for k, t in
+           (("verts", "<f4"), ("loops", "<i4"), ("sizes", "u1"), ("slots", "u1"), ("tones", "u1"))}
+    for p in STONEWORK["parts"]:
+        (v0, vn), (l0, ln_), (f0, fn) = p["verts"], p["loops"], p["faces"]
+        V, L = _sw["verts"][3 * v0:3 * (v0 + vn)], _sw["loops"][l0:l0 + ln_]
+        S = _sw["sizes"][f0:f0 + fn].astype(np.int32)
+        if len(V) != 3 * vn or S.sum() != len(L) or not len(L) or L.min() < 0 or L.max() >= vn:
+            die(2, "stonework %r: its files do not belong together" % p["name"])
+        me = bpy.data.meshes.new(p["name"])
+        me.vertices.add(vn)
+        me.vertices.foreach_set("co", V)
+        me.loops.add(len(L))
+        me.loops.foreach_set("vertex_index", L)
+        me.polygons.add(fn)
+        me.polygons.foreach_set("loop_start", np.concatenate([[0], np.cumsum(S)[:-1]]).astype(np.int32))
+        me.polygons.foreach_set("loop_total", S)
+        me.update(calc_edges=True)
+        for k in p["materials"]:
+            me.materials.append(toned(k))
+        me.polygons.foreach_set("material_index", _sw["slots"][f0:f0 + fn].astype(np.int32))
+        me.attributes.new("tone", "FLOAT", "POINT").data.foreach_set("value", _sw["tones"][v0:v0 + vn].astype(np.float32) / 128.0)
+        o = bpy.data.objects.new(p["name"], me)
+        c_stone.objects.link(o)
+        tag(o, p["props"])
 
 # Terrace top: a walkable street-and-garden surface.
 terrace_top = principled("terrace_top", "#a59b77", 0.95)
@@ -1846,7 +2464,8 @@ def library_protos(kd, parent):
     if look:
         plugin = look_module(look)
         LOOKS_USED.setdefault(look["plugin"], []).append(kd["name"])
-    key = (tuple(lib["files"]), kd["material"], kd.get("material2", kd["material"]), state,
+    own = lib.get("paint") == "own"                            # a premade mesh keeps its own materials
+    key = (tuple(lib["files"]), kd["material"], kd.get("material2", kd["material"]), state, own,
            json.dumps(look, sort_keys=True) if look else None)
     if key in _LIB_CACHE:
         return _LIB_CACHE[key]
@@ -1919,12 +2538,13 @@ def library_protos(kd, parent):
             o.name = "Proclib — " + os.path.splitext(os.path.basename(rel))[0]
             o.hide_render = o.hide_viewport = True
             continue
-        slot = np.array([1 if n.startswith("d5a_slot1") else 0 for n in names] or [0], np.int32)
-        mi = slot[np.clip(mi, 0, len(slot) - 1)]
-        o.data.materials.clear()
-        o.data.materials.append(mat(kd["material"]))
-        o.data.materials.append(mat(kd.get("material2", kd["material"])))
-        o.data.polygons.foreach_set("material_index", mi)
+        if not (own and any(names)):
+            slot = np.array([1 if n.startswith("d5a_slot1") else 0 for n in names] or [0], np.int32)
+            mi = slot[np.clip(mi, 0, len(slot) - 1)]
+            o.data.materials.clear()
+            o.data.materials.append(mat(kd["material"]))
+            o.data.materials.append(mat(kd.get("material2", kd["material"])))
+            o.data.polygons.foreach_set("material_index", mi)
         co = np.empty(len(o.data.vertices) * 3, np.float32)
         o.data.vertices.foreach_get("co", co)
         co = co.reshape(-1, 3)
@@ -1972,6 +2592,94 @@ def library_group(name, coll):
     return ng
 
 
+def hero_materials(hero):
+    """(bark, leaf) of a hero tree, from its photographed maps. Light passes through the leaves."""
+    def tex(nt, cfg, role, colour):
+        t_ = nt.nodes.new("ShaderNodeTexImage")
+        t_.image = bpy.data.images.load(job_file(cfg["maps"][role]["file"]), check_existing=True)
+        t_.image.colorspace_settings.name = "sRGB" if colour else "Non-Color"
+        return t_.outputs["Color"]
+    out = []
+    for part in ("bark", "leaf"):
+        cfg = hero[part]
+        mt = bpy.data.materials.new("hero %s %s" % (hero["preset"], part))
+        mt.use_nodes = True
+        nt = mt.node_tree
+        b_ = nt.nodes["Principled BSDF"]
+        out.append(mt)
+        if part == "bark":
+            nt.links.new(tex(nt, cfg, "color", True), b_.inputs["Base Color"])
+            nt.links.new(tex(nt, cfg, "roughness", False), b_.inputs["Roughness"])
+            bump = nt.nodes.new("ShaderNodeBump")             # what is finer than the mesh's own furrows
+            bump.inputs["Distance"].default_value, bump.inputs["Strength"].default_value = cfg["depth_m"] * 0.5, 0.6
+            nt.links.new(tex(nt, cfg, "height", False), bump.inputs["Height"])
+            nt.links.new(bump.outputs["Normal"], b_.inputs["Normal"])
+            continue
+        hsv, pos, spot = nt.nodes.new("ShaderNodeHueSaturation"), nt.nodes.new("ShaderNodeNewGeometry"), nt.nodes.new("ShaderNodeMapRange")
+        nt.links.new(pos.outputs["Random Per Island"], spot.inputs["Value"])   # no two leaves quite alike
+        spot.inputs["To Min"].default_value, spot.inputs["To Max"].default_value = 0.65 * cfg["value"], 1.35 * cfg["value"]
+        nt.links.new(spot.outputs["Result"], hsv.inputs["Value"])
+        nt.links.new(tex(nt, cfg, "color", True), hsv.inputs["Color"])
+        nt.links.new(hsv.outputs["Color"], b_.inputs["Base Color"])
+        b_.inputs["Roughness"].default_value = 0.45
+        thru, mx = nt.nodes.new("ShaderNodeBsdfTranslucent"), nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(hsv.outputs["Color"], thru.inputs["Color"])
+        mx.inputs[0].default_value = 0.4
+        nt.links.new(b_.outputs[0], mx.inputs[1])
+        nt.links.new(thru.outputs[0], mx.inputs[2])
+        nt.links.new(mx.outputs[0], nt.nodes["Material Output"].inputs["Surface"])
+    return out
+
+
+def hero_protos(kd, parent):
+    """A kind's hero trees, each divided by its height and no more, so an instance scaled by the
+    height its row asks for keeps the tree's own proportions."""
+    hero = kd["hero"]
+    coll = collection("Hero — %s (%s)" % (hero["preset"], kd["name"]), parent)
+    mats = dict(zip(("hero_bark", "hero_leaf"), hero_materials(hero)))
+    for f in hero["files"]:
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=job_file(f["file"]))
+        new = [o for o in bpy.data.objects if o not in before]
+        meshes = sorted((o for o in new if o.type == "MESH"), key=lambda o: o.name)
+        for o in meshes:
+            o.data.transform(Matrix.Scale(1.0 / f["height_m"], 4) @ o.matrix_world)
+            o.parent, o.matrix_world = None, Matrix()
+            for i, m in enumerate(list(o.data.materials)):
+                o.data.materials[i] = mats[m.name.split(".")[0]]
+        for o in new:
+            if o.type != "MESH":
+                bpy.data.objects.remove(o)
+        o = meshes[0]
+        with bpy.context.temp_override(active_object=o, selected_editable_objects=meshes):
+            bpy.ops.object.join()
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        coll.objects.link(o)
+        o.name = "Hero — " + os.path.splitext(os.path.basename(f["file"]))[0]
+        o.hide_render = o.hide_viewport = True
+    return coll
+
+
+def only_where(ng, near, metres):
+    """Make an instancing group draw just its points nearer than ``metres`` to the camera, or just
+    the rest. Returns the ``Eye`` socket and the cut, for ``set_eye``."""
+    eye = ng.interface.new_socket("Eye", in_out="INPUT", socket_type="NodeSocketVector")
+    nd, ln = ng.nodes, ng.links
+    gi = next(n for n in nd if n.bl_idname == "NodeGroupInput")
+    dist, cut = nd.new("ShaderNodeVectorMath"), nd.new("ShaderNodeMath")
+    dist.operation = "DISTANCE"
+    cut.operation = "LESS_THAN" if near else "GREATER_THAN"
+    cut.inputs[1].default_value = float(metres)
+    ln.new(nd.new("GeometryNodeInputPosition").outputs[0], dist.inputs[0])
+    ln.new(gi.outputs[1], dist.inputs[1])
+    ln.new(dist.outputs["Value"], cut.inputs[0])
+    for iop in [n for n in nd if n.bl_idname == "GeometryNodeInstanceOnPoints"]:
+        ln.new(cut.outputs[0], iop.inputs["Selection"])
+    return eye.identifier, [(cut, float(metres))]
+
+
+HERO_EYES = []
 SC = spec.get("scatter")
 SCATTER_COUNTS = {}
 if SC and SC.get("count"):
@@ -2011,9 +2719,21 @@ if SC and SC.get("count"):
         a.data.foreach_set("vector", np.ascontiguousarray(scl).ravel())
         o = bpy.data.objects.new("Scatter — %s (%d)" % (kd["name"], len(R)), pts)
         c_layer[kd["layer"]].objects.link(o)
-        o.modifiers.new("instance " + kd["name"], "NODES").node_group = \
-            (library_group("scatter — " + kd["name"], lib_coll) if lib_coll is not None
-             else scatter_group("scatter — " + kd["name"], po))
+        md = o.modifiers.new("instance " + kd["name"], "NODES")
+        md.node_group = (library_group("scatter — " + kd["name"], lib_coll) if lib_coll is not None
+                         else scatter_group("scatter — " + kd["name"], po))
+        if kd.get("hero"):
+            HERO_EYES.append((md, *only_where(md.node_group, False, kd["hero"]["near_m"])))
+            hp = pts.copy()
+            hp.name = "hero points — " + kd["name"]
+            hp.attributes["scl"].data.foreach_set("vector", np.repeat(R[:, 5:6], 3, axis=1).ravel())
+            ho = bpy.data.objects.new("Scatter hero — " + kd["name"], hp)
+            c_layer[kd["layer"]].objects.link(ho)
+            hm = ho.modifiers.new("hero " + kd["name"], "NODES")
+            hm.node_group = library_group("hero — " + kd["name"], hero_protos(kd, c_proto))
+            HERO_EYES.append((hm, *only_where(hm.node_group, True, kd["hero"]["near_m"])))
+            tag(ho, {"source": kd["hero"]["source"], "generated": True, "near_m": kd["hero"]["near_m"],
+                     "licence": "; ".join("%s: %s" % (kd["hero"][p]["id"], kd["hero"][p]["licence"]) for p in ("bark", "leaf"))})
         tag(o, {"source": SC.get("source", ""), "generated": True, "count": len(R),
                 "layer": kd["layer"], "kind": kd["name"], "shape": kd["shape"],
                 "band": SC.get("band") or "",
@@ -2170,7 +2890,7 @@ if EC:
     c_tracks = collection("Economy: tracks", c_econ)
     for ti, t in enumerate(EC.get("tracks", [])):
         for ri, rb in enumerate(t.get("ribbons", [])):
-            if len(rb["rows"]) < 2:
+            if len(rb["rows"]) < 2 or (NEAR and t.get("worn")):   # a worn track is trodden into the near ground
                 continue
             o = sweep_mesh("Track %d.%d — %s" % (ti, ri, t["name"]), rb["rows"])
             link(o, c_tracks, wm if rb["material"] == "water" else mat(rb["material"]))
@@ -2217,11 +2937,139 @@ if EC:
     print("economy:", json.dumps(ECON_COUNTS), flush=True)
 
 
+# ── ground cover (kit v8): clumps instanced by the hundred thousand, bent by the wind ──────
+def grass_group(name, coll, wind):
+    """Instance on Points where each point picks, every frame, the pose of its clump that the
+    wind there bends it to, and leans the little way left to the next pose."""
+    ng = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    nd, ln = ng.nodes, ng.links
+
+    def math_(op, *vals):
+        m_ = nd.new("ShaderNodeMath")
+        m_.operation = op
+        for sock, v in zip(m_.inputs, vals):
+            if hasattr(v, "is_output"):
+                ln.new(v, sock)
+            else:
+                sock.default_value = v
+        return m_.outputs[0]
+
+    def attr(nm, kind="FLOAT"):
+        a_ = nd.new("GeometryNodeInputNamedAttribute")
+        a_.data_type = kind
+        a_.inputs["Name"].default_value = nm
+        return a_.outputs["Attribute"]
+    gi, go = nd.new("NodeGroupInput"), nd.new("NodeGroupOutput")
+    iop, ci = nd.new("GeometryNodeInstanceOnPoints"), nd.new("GeometryNodeCollectionInfo")
+    ci.inputs["Collection"].default_value = coll
+    ci.inputs["Separate Children"].default_value = True
+    ci.inputs["Reset Children"].default_value = True
+    iop.inputs["Pick Instance"].default_value = True
+    strength = 0.0
+    if wind:
+        sec, sep = nd.new("GeometryNodeInputSceneTime").outputs["Seconds"], nd.new("ShaderNodeSeparateXYZ")
+        ln.new(nd.new("GeometryNodeInputPosition").outputs[0], sep.inputs[0])
+        strength, waves = wind_waves(wind)
+        calm = strength
+        for x_, y_, o_, p_, a_ in waves:
+            at = math_("MULTIPLY_ADD", sep.outputs[0], x_, math_("MULTIPLY_ADD", sep.outputs[1], y_, math_("MULTIPLY_ADD", sec, -o_, p_)))
+            strength = math_("MULTIPLY_ADD", math_("SINE", at), a_, strength)
+        # each clump also shivers on its own, faster the smaller its phase
+        ph = attr("phase")
+        shiver = math_("SINE", math_("MULTIPLY_ADD", sec, math_("MULTIPLY_ADD", ph, -4.0, 11.0), math_("MULTIPLY", ph, 628.0)))
+        strength = math_("MULTIPLY_ADD", shiver, 0.05 * calm, strength)
+    level = math_("MULTIPLY", math_("MINIMUM", math_("MAXIMUM", strength, 0.0), 1.0), float(GRASS_POSES - 1))
+    pose = math_("FLOOR", level)
+    lean = math_("MULTIPLY", math_("SUBTRACT", level, pose), 0.6 * GRASS_BEND / (GRASS_POSES - 1))
+    turn = nd.new("ShaderNodeCombineXYZ")
+    ln.new(lean, turn.inputs[1])
+    ln.new(attr("yaw"), turn.inputs[2])
+    ln.new(gi.outputs[0], iop.inputs["Points"])
+    ln.new(ci.outputs["Instances"], iop.inputs["Instance"])
+    ln.new(math_("MULTIPLY_ADD", attr("var"), float(GRASS_POSES), pose), iop.inputs["Instance Index"])
+    ln.new(turn.outputs[0], iop.inputs["Rotation"])
+    ln.new(attr("scl", "FLOAT_VECTOR"), iop.inputs["Scale"])
+    ln.new(iop.outputs[0], go.inputs[0])
+    return ng
+
+
+def leaf_material(name, rgb):
+    """A blade: light passes through it, and no two clumps are quite the same tone."""
+    mt = bpy.data.materials.new(name)
+    mt.use_nodes = True
+    n_, l_ = mt.node_tree.nodes, mt.node_tree.links
+    b_, out = n_["Principled BSDF"], n_["Material Output"]
+    hsv, info, rng = n_.new("ShaderNodeHueSaturation"), n_.new("ShaderNodeObjectInfo"), n_.new("ShaderNodeMapRange")
+    hsv.inputs["Color"].default_value = (*rgb, 1.0)
+    rng.inputs["To Min"].default_value, rng.inputs["To Max"].default_value = 0.7, 1.35
+    l_.new(info.outputs["Random"], rng.inputs["Value"])
+    l_.new(rng.outputs["Result"], hsv.inputs["Value"])
+    l_.new(hsv.outputs["Color"], b_.inputs["Base Color"])
+    b_.inputs["Roughness"].default_value = 0.55
+    thru, mx = n_.new("ShaderNodeBsdfTranslucent"), n_.new("ShaderNodeMixShader")
+    l_.new(hsv.outputs["Color"], thru.inputs["Color"])
+    mx.inputs[0].default_value = 0.35
+    l_.new(b_.outputs[0], mx.inputs[1])
+    l_.new(thru.outputs[0], mx.inputs[2])
+    l_.new(mx.outputs[0], out.inputs["Surface"])
+    return mt
+
+
+GRASS, GRASS_COUNT = spec.get("grass"), None
+if GRASS and GRASS.get("count"):
+    WIND = wind_config(spec)
+    grows = np.fromfile(job_file(GRASS["rows"]), dtype="<f4").reshape(-1, GRASS["stride"])
+    gv = np.fromfile(job_file(GRASS["verts"]), dtype="<f4").reshape(-1, 3)
+    gt = np.fromfile(job_file(GRASS["tris"]), dtype="<i4").reshape(-1, 3)
+    gm_ = np.fromfile(job_file(GRASS["mats"]), dtype="u1")
+    if len(grows) != GRASS["count"] or grows[:, 6].max() >= len(GRASS["variants"]):
+        die(2, "grass: its files do not belong together")
+    c_grass = collection("Ground cover (generated, instanced)", root)
+    c_gproto = collection("Ground cover prototypes (not rendered)", c_grass)
+    gmats = {k: [leaf_material("grass %s %s" % (k, m), rgb) for m, rgb in zip(GRASS["materials"], cols)]
+             for k, cols in GRASS["colors"].items()}
+    for vi, v in enumerate(GRASS["variants"]):                # collection order is the pick index
+        (v0, vn_), (t0, tn_) = v["verts"], v["tris"]
+        for pi_ in range(GRASS_POSES):
+            a_ = GRASS_BEND * pi_ / (GRASS_POSES - 1)
+            gme = bpy.data.meshes.new("grass %03d.%02d" % (vi, pi_))
+            gme.from_pydata([bent(q, v["h"], a_) for q in gv[v0:v0 + vn_].tolist()] if pi_ else gv[v0:v0 + vn_].tolist(),
+                            [], gt[t0:t0 + tn_].tolist())
+            for m in gmats[v["kind"]]:
+                gme.materials.append(m)
+            gme.polygons.foreach_set("material_index", gm_[t0:t0 + tn_].astype(np.int32))
+            o = bpy.data.objects.new("GProto %03d.%02d %s" % (vi, pi_, v["kind"]), gme)
+            c_gproto.objects.link(o)
+            o.hide_render = o.hide_viewport = True
+    c_gproto.hide_render = True
+    pts = bpy.data.meshes.new("points — ground cover")
+    pts.vertices.add(len(grows))
+    pts.vertices.foreach_set("co", np.ascontiguousarray(grows[:, 0:3]).ravel())
+    # a clump is drawn bending toward its own +x, so its x is turned downwind, give or take
+    toward = math.radians(270.0 - WIND["from_deg"]) if WIND else 0.0
+    for nm, vals in (("yaw", grows[:, 3] + toward), ("var", grows[:, 6]), ("phase", grows[:, 7])):
+        a = pts.attributes.new(nm, "FLOAT", "POINT")
+        a.data.foreach_set("value", np.ascontiguousarray(vals, dtype=np.float32))
+    a = pts.attributes.new("scl", "FLOAT_VECTOR", "POINT")
+    a.data.foreach_set("vector", np.ascontiguousarray(grows[:, [4, 4, 5]]).ravel())
+    o = bpy.data.objects.new("Ground cover (%d)" % len(grows), pts)
+    c_grass.objects.link(o)
+    md = o.modifiers.new("ground cover", "NODES")
+    md.node_group = grass_group("ground cover", c_gproto, WIND)
+    tag(o, {"source": GRASS.get("source", ""), "generated": True, "count": len(grows)})
+    tri_n = np.array([v["tris"][1] for v in GRASS["variants"]])
+    GRASS_COUNT = {"instances": len(grows), "triangles_drawn": int(tri_n[grows[:, 6].astype(int)].sum()),
+                   "reach_m": GRASS["params"]["reach_m"]}
+    print("ground cover:", json.dumps(GRASS_COUNT), flush=True)
+
+
 def set_eye(loc, slack=0.0):
     """Point every culled economy kind, and the banks' levels of detail, at the camera about to
     render. A moving camera passes the middle of its path and, as ``slack``, the path's radius:
     every distance grows by it, so nothing appears or changes level in the middle of a shot."""
-    for md, sock, cuts in ECON_EYES + BANK_EYES:
+    for md, sock, cuts in ECON_EYES + BANK_EYES + HERO_EYES:
         for node, metres in cuts:
             node.inputs[1].default_value = metres + slack
         md[sock] = tuple(loc)
@@ -2435,8 +3283,127 @@ if hdri:
     wl.new(mp.outputs["Vector"], env.inputs["Vector"])
     wl.new(env.outputs["Color"], bg.inputs["Color"])
     bg.inputs["Strength"].default_value = hdri.get("strength", 1.0)
+SKY = sky_config(spec.get("world") or {})
+if SKY:
+    # Blender's own physical sky, without its sun disc: the sun lamp is the sun. 4.2 calls the
+    # model NISHITA and the haze dust; 5.x splits the model in two and says aerosol.
+    sn = world.node_tree.nodes.new("ShaderNodeTexSky")
+    for model in ("MULTIPLE_SCATTERING", "NISHITA"):
+        try:
+            sn.sky_type = model
+            break
+        except TypeError:
+            continue
+    sn.sun_disc = False
+    sn.air_density, sn.ozone_density, sn.altitude = SKY["air"], SKY["ozone"], SKY["altitude_m"]
+    setattr(sn, "aerosol_density" if hasattr(sn, "aerosol_density") else "dust_density", SKY["aerosol"])
+    # the model is black under the horizon, which shows past the end of the sea or the ground:
+    # every direction below it looks at the horizon instead
+    _n, _l = world.node_tree.nodes, world.node_tree.links
+    tc, up = _n.new("ShaderNodeTexCoord"), _n.new("ShaderNodeVectorMath")
+    up.operation = "MAXIMUM"
+    up.inputs[1].default_value = (-2.0, -2.0, 0.002)
+    _l.new(tc.outputs["Generated"], up.inputs[0])
+    _l.new(up.outputs["Vector"], sn.inputs["Vector"])
+    _l.new(sn.outputs["Color"], bg.inputs["Color"])
+    bg.inputs["Strength"].default_value = SKY["strength"]
+
+    def sky_to(v):
+        sn.sun_elevation, sn.sun_rotation = math.radians(v["elevation_deg"]), math.radians(v["azimuth_deg"])
+    sky_to(_sun0)
+    if spec["sun"].get("keys") and TIME["frames"]:
+        for f in range(TIME["frames"][0] - 1, TIME["frames"][1] + 2):
+            sky_to(keyed_at(spec["sun"], SUN_FIELDS, f))
+            sn.keyframe_insert("sun_elevation", frame=f)
+            sn.keyframe_insert("sun_rotation", frame=f)
 mist = scene.world.mist_settings
 mist.start, mist.depth = 4000, 30000
+
+# ── smoke, haze and fires (kit v8) ─────────────────────────────────────────────────────
+def smoke_material(name, colour):
+    mt = bpy.data.materials.new(name)
+    mt.use_nodes = True
+    nt = mt.node_tree
+    nt.nodes.clear()
+    vol, out_ = nt.nodes.new("ShaderNodeVolumePrincipled"), nt.nodes.new("ShaderNodeOutputMaterial")
+    vol.inputs["Color"].default_value = hexc(colour)          # what is scattered of each ray met
+    vol.inputs["Density"].default_value = 1.0                 # times the grid's own, in 1/m
+    vol.inputs["Density Attribute"].default_value = "density"
+    vol.inputs["Anisotropy"].default_value = 0.35             # smoke and mist throw light forward
+    nt.links.new(vol.outputs["Volume"], out_.inputs["Volume"])
+    return mt
+
+
+if VOLUMES or FIRES:
+    c_air = collection("Air and fire", root)
+for v in VOLUMES:
+    vd = bpy.data.volumes.new(v["name"])
+    if "####" in v["file"]:
+        a, b = TIME["frames"]
+        for f in range(a, b + 1):
+            if not os.path.exists(job_file(v["file"].replace("####", "%04d" % f))):
+                die(2, "volume %s has no file for frame %d; run site_volumes.py on the job" % (v["name"], f))
+        vd.filepath = job_file(v["file"].replace("####", "%04d" % a))
+        vd.is_sequence, vd.sequence_mode = True, "EXTEND"
+        vd.frame_start, vd.frame_duration, vd.frame_offset = a, b - a + 1, a - 1
+    else:
+        vd.filepath = job_file(v["file"])
+        if not os.path.exists(vd.filepath):
+            die(2, "volume %s has no file; run site_volumes.py on the job" % v["name"])
+    vo = bpy.data.objects.new(v["name"], vd)
+    tag(vo, {"source": v.get("source", "GENERATED: site_volumes.py, seed %d" % v["seed"])})
+    link(vo, c_air, smoke_material("air " + v["name"], v["color"]))
+for f in FIRES:
+    watts = f["lumens"] * LUMEN_WATTS
+    fd = bpy.data.lights.new(f["name"], "POINT")
+    fd.shadow_soft_size = f["size_m"] / 2.0
+    fd.use_nodes = True
+    bb = fd.node_tree.nodes.new("ShaderNodeBlackbody")
+    bb.inputs["Temperature"].default_value = f["temperature_k"]
+    fd.node_tree.links.new(bb.outputs["Color"], fd.node_tree.nodes["Emission"].inputs["Color"])
+    fo = bpy.data.objects.new(f["name"], fd)
+    fo.location = f["at"]
+    tag(fo, {"source": f.get("source", "declared in the job's fires")})
+    c_air.objects.link(fo)
+    parts = [(fd, "energy", watts)]
+    if f["ember_m"] > 0:
+        # a low heap of coals under the lamp, glowing at its temperature's colour; coals light
+        # nothing themselves (the lamp does), so they add no noise
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+        me = bpy.data.meshes.new(f["name"] + " embers")
+        bm.to_mesh(me)
+        bm.free()
+        eo = bpy.data.objects.new(me.name, me)
+        r_ = f["ember_m"] / 2.0
+        eo.scale, eo.location = (r_, r_, 0.35 * r_), (f["at"][0], f["at"][1], f["at"][2] - f["size_m"] / 2.0 - 0.35 * r_)
+        gm = bpy.data.materials.new(f["name"] + " embers")
+        gm.use_nodes = True
+        nt = gm.node_tree
+        ps = nt.nodes["Principled BSDF"]
+        ps.inputs["Base Color"].default_value = (0.02, 0.018, 0.016, 1)
+        ps.inputs["Roughness"].default_value = 0.95
+        nz, rp, gb = (nt.nodes.new(t) for t in ("ShaderNodeTexNoise", "ShaderNodeValToRGB", "ShaderNodeBlackbody"))
+        nz.inputs["Scale"].default_value = 6.0                # lumps about a sixth of the heap
+        rp.color_ramp.elements[0].position, rp.color_ramp.elements[1].position = 0.45, 0.65
+        gb.inputs["Temperature"].default_value = max(1000.0, f["temperature_k"] - 500.0)
+        ge = nt.nodes.new("ShaderNodeMath")
+        ge.operation = "MULTIPLY"
+        nt.links.new(nz.outputs["Fac"], rp.inputs["Fac"])
+        nt.links.new(rp.outputs["Color"], ge.inputs[0])
+        nt.links.new(gb.outputs["Color"], ps.inputs["Emission Color"])
+        nt.links.new(ge.outputs["Value"], ps.inputs["Emission Strength"])
+        link(eo, c_air, gm)
+        for o_attr in ("visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow"):
+            setattr(eo, o_attr, False)
+        parts.append((ge.inputs[1], "default_value", 2.0))    # as bright as sunlit white at 7/pi
+    for block, attr, base in parts:
+        if TIME["frames"]:
+            for fr in range(TIME["frames"][0] - 1, TIME["frames"][1] + 2):
+                setattr(block, attr, base * fire_level(f, fr / float(TIME["fps"])))
+                block.keyframe_insert(attr, frame=fr)
+        else:
+            setattr(block, attr, base * fire_level(f, 0.0))
 
 cams, EYES = [], []                                    # EYES: (middle of the camera's path, its radius)
 for c in spec["cameras"]:
@@ -2444,7 +3411,7 @@ for c in spec["cameras"]:
     if c.get("keys"):                                 # a still of a keyed camera is its first key
         c = dict(c, **keyed_at(c, fields, c["keys"][0]["frame"]))
     cd = bpy.data.cameras.new(c["name"])
-    cd.clip_start, cd.clip_end = 1.0, 120000.0
+    cd.clip_start, cd.clip_end = 0.05 if NEAR else 1.0, 120000.0
     if "ortho_scale" in c:
         cd.type = "ORTHO"
         cd.ortho_scale = c["ortho_scale"]
@@ -2532,6 +3499,8 @@ if engine == "CYCLES":
     scene.cycles.samples = int(ARGS.get("samples") or RS.get("samples", 48))
     scene.cycles.use_denoising = True
     scene.cycles.max_bounces = 4
+    if VOLUMES:
+        scene.cycles.volume_bounces = 2               # smoke lit only from outside reads as soot
     if ARGS.get("threads"):
         scene.render.threads_mode = "FIXED"
         scene.render.threads = ARGS["threads"]
@@ -2547,6 +3516,7 @@ else:
             continue
 scene.render.resolution_x, scene.render.resolution_y = ARGS.get("resolution") or RS.get("resolution", [1600, 900])
 scene.view_settings.view_transform = "AgX" if "AgX" in [i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items] else "Filmic"
+scene.view_settings.exposure = RS.get("exposure", 0.0)   # the PNG's view only; an EXR keeps the light
 try:
     scene.view_settings.look = "AgX - Medium High Contrast"
 except TypeError:
@@ -2732,7 +3702,7 @@ if RENDER:
         scene.camera = co
         set_eye(*eye)
         scene.render.stamp_note_text = co.name[4:] + (
-            "  ·  eye %.1f m  ·  %s" % (cs["eye_m"], cs["serves"]) if "eye_m" in cs else "")
+            "  ·  eye %.1f m  ·  %s" % (cs["eye_m"], cs.get("serves", "")) if "eye_m" in cs else "")
         for frame in (range(FRAMES[0], FRAMES[1] + 1) if FRAMES else (None,)):
             stem = os.path.join(OUT, "render_%s" % safe_name(co.name[4:]))
             if frame is not None:
@@ -2773,7 +3743,7 @@ result = {"status": "ok", "kit_version": KIT_VERSION, "blender": bpy.app.version
           "output": dict(OUTPUT, working_space=WORKING_SPACE) if EXR else OUTPUT,
           "frames": FRAMES, "fps": TIME["fps"] if FRAMES else None,
           "contact_sheet": _rel(sheet) if sheet else None, "scatter": SCATTER_COUNTS,
-          "economy": ECON_COUNTS,
+          "economy": ECON_COUNTS, "grass": GRASS_COUNT,
           "seconds": {"build": round(T_BUILT - T0, 1), "render": round(time.time() - T_BUILT, 1)}}
 result.update(DEVICE)
 with open(os.path.join(OUT, "result.json"), "w", encoding="utf-8") as _fh:

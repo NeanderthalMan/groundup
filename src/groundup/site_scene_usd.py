@@ -7,13 +7,16 @@ Reads the same JOB_DIR/spec.json and binary rows site_scene_blender.py does and 
 DIR/scene.usdc (default JOB_DIR/usd/): metres, Z up, east +X, north +Y. Runs in plain Python and
 needs only the ``usd-core`` package (``pip install "groundup[usd]"``), not Blender.
 
-    /World/Ground      the terrain mesh (a colour and a zone id per vertex) and the sea
+    /World/Ground      the terrain mesh (a colour and a zone id per vertex), rivers and the sea
     /World/Walls       walls, terraces, parapets
     /World/Features    lines, footprints, points and the hero's parts
     /World/Fill        one mesh per fill class
     /World/Scatter     one PointInstancer per layer, over its kinds' prototypes
     /World/Economy     tracks, and one PointInstancer per layer
     /World/Banks       one PointInstancer over the baked banks
+    /World/GroundCover one PointInstancer of grass, sedge and herb clumps
+    /World/Air         smoke and haze as Volumes over their .vdb files, fires as SphereLights
+    /World/Guides      where the animals go (trails, ranges, water): purpose guide, never rendered
     /World/Cameras, /World/Lights, /World/Materials
 
 A library model is converted once from its .glb to DIR/models/<name>.usdc, in its own metres, and
@@ -57,7 +60,7 @@ import paths  # noqa: E402
 import site_scene_kit as K  # noqa: E402
 
 try:
-    from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, Vt
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdVol, Vt
 except ImportError:
     Usd = None
 
@@ -458,7 +461,7 @@ class Exporter:
             sea = key == "sea"
             m = put_material(self.stage, self.child("/World/Materials", key), linear(colour),
                              0.22 if sea else float(rough), self.metallic.get(key, 0.0),
-                             0.88 if sea else self.alpha.get(key, 1.0))
+                             0.88 if sea else self.alpha.get(key, 0.8 if key == "river" else 1.0))
             pbr, stone = self.spec.get("pbr", {}).get(key), self.spec.get("stone", {}).get(key)
             note(m.GetPrim(), pbr or {}, name=key, blender_pbr=pbr, blender_stone=stone)
             self.mats[key] = m
@@ -479,10 +482,11 @@ class Exporter:
         self.stage.GetRootLayer().customLayerData = {"groundup": {
             k: plain(m[k]) for k in ("place", "title", "commit", "rebuild", "frame", "notes", "credits")
             if m.get(k)}}
-        note(self.stage.GetPrimAtPath("/World"), name=m.get("title") or m.get("place"))
+        note(self.stage.GetPrimAtPath("/World"), name=m.get("title") or m.get("place"), overrides=S.get("overrides"))
         self.scope("/World/Materials")
         self.ground()
         self.walls()
+        self.stonework()
         self.features()
         self.fill()
         sc = S.get("scatter")
@@ -490,8 +494,11 @@ class Exporter:
             self.instances("/World/Scatter", sc, sc.get("layers", {}), sc, self.counts["scatter"])
         self.economy()
         self.banks()
+        self.grass()
         self.cameras()
         self.lights()
+        self.air()
+        self.guides()
         self.stage.GetRootLayer().Save()
         return self.path
 
@@ -501,7 +508,7 @@ class Exporter:
         H, Z = self.job.floats(T["heights"]), self.job.bytes(T["zones"])
         if len(H) != nu * nv or len(Z) != nu * nv:
             raise UsdExportError("the terrain grid is not %d x %d" % (nu, nv))
-        pts = []
+        near, pts = T.get("near"), []
         for i in range(nu):
             u = T["u0"] + i * T["step"]
             for j in range(nv):
@@ -510,6 +517,23 @@ class Exporter:
         faces = [(a, a + nv, a + nv + 1, a + 1) for i in range(nu - 1) for a in range(i * nv, i * nv + nv - 1)]
         if ue * vn - un * ve < 0:
             faces = [tuple(reversed(f)) for f in faces]
+        zone = list(Z)
+        if near:
+            # the refined mesh stands for the whole grid; a vertex takes its nearest grid corner's zone
+            det, V = ue * vn - un * ve, self.job.floats(near["verts"])
+            L, S = array.array("i"), self.job.bytes(near["sizes"])
+            with open(self.job.file(near["loops"]), "rb") as fh:
+                L.frombytes(fh.read())
+            if sys.byteorder == "big":
+                L.byteswap()
+            pts = [(V[k], V[k + 1], V[k + 2]) for k in range(0, len(V), 3)]
+            at, faces = 0, []
+            for n in S:
+                faces.append(tuple(L[at:at + n]))
+                at += n
+            cell = lambda x, n: min(n - 1, max(0, int(round(x))))
+            zone = [Z[cell(((e * vn - n * ve) / det - T["u0"]) / T["step"], nu) * nv
+                      + cell(((n * ue - e * un) / det - T["v0"]) / T["step"], nv)] for e, n, _ in pts]
         ground = self.scope("/World/Ground")
         zones = [linear(c) for c in T.get("shading", {}).get("zones", ZONES)]
         tm = put_material(self.stage, self.child("/World/Materials", "terrain"), zones[0], 0.95)
@@ -523,8 +547,26 @@ class Exporter:
                       dem=T.get("dem"), generated=True)
         api = UsdGeom.PrimvarsAPI(t)
         api.CreatePrimvar("displayColor", Sdf.ValueTypeNames.Color3fArray, UsdGeom.Tokens.vertex).Set(
-            Vt.Vec3fArray([Gf.Vec3f(*zones[z]) for z in Z]))
-        api.CreatePrimvar("zone", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(Vt.IntArray(list(Z)))
+            Vt.Vec3fArray([Gf.Vec3f(*zones[z]) for z in zone]))
+        api.CreatePrimvar("zone", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(Vt.IntArray(zone))
+        if near:                                       # what the ground is made of, a share a vertex
+            names, W = near["layer_names"], self.job.bytes(near["layers"])
+            for k, name in enumerate(names):
+                api.CreatePrimvar("ground_" + name, Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.vertex).Set(
+                    Vt.FloatArray([b / 255.0 for b in W[k::len(names)]]))
+            note(t.GetPrim(), T, T.get("dem"), dem=T.get("dem"), generated=True, name="Terrain", near_source=near.get("source"))
+        for rv in self.spec.get("rivers", []):
+            R = rv.get("rows") or []
+            if len(R) < 2:
+                continue
+            top = []
+            for k, (e, n, z, half, _) in enumerate(R):
+                a, b = R[max(k - 1, 0)], R[min(k + 1, len(R) - 1)]
+                de, dn = b[0] - a[0], b[1] - a[1]
+                s = (half * 1.02 + 0.03) / (math.hypot(de, dn) or 1.0)
+                top += [(e - dn * s, n + de * s, z), (e + dn * s, n - de * s, z)]
+            self.mesh(ground, rv["name"], (top, [(2 * k, 2 * k + 1, 2 * k + 3, 2 * k + 2) for k in range(len(R) - 1)]),
+                      [self.mat("river")], rv, generated=True)
         if self.spec.get("sea", True):
             r = 1.1 * (max(abs(p[0]) for p in pts) + 2000)
             self.mesh(ground, self.spec["meta"].get("sea_name", "Sea"),
@@ -553,6 +595,27 @@ class Exporter:
             self.mesh(top, name + " parapet", sweep(t["parapet"]), [self.mat("white_stone")], p, t)
             self.mesh(top, name + " cap", sweep([r[:4] + [r[4] + 0.35, r[4]] for r in t["parapet"]]),
                       [self.mat("orichalcum")], p, t)
+
+    def stonework(self):
+        """The laid stones, with each one's tone as ``stone_tone`` and in its display colour."""
+        W = self.spec.get("stonework")
+        if not W:
+            return
+        top, V, L = self.scope("/World/Stonework"), self.job.floats(W["verts"]), array.array("i")
+        with open(self.job.file(W["loops"]), "rb") as fh:
+            L.frombytes(fh.read())
+        if sys.byteorder == "big":
+            L.byteswap()
+        S, M, C = (self.job.bytes(W[k]) for k in ("sizes", "slots", "tones"))
+        for p in W["parts"]:
+            (v0, vn), (at, _), (f0, fn) = p["verts"], p["loops"], p["faces"]
+            pts, faces = [(V[k], V[k + 1], V[k + 2]) for k in range(3 * v0, 3 * (v0 + vn), 3)], []
+            for n in S[f0:f0 + fn]:
+                faces.append(tuple(L[at:at + n]))
+                at += n
+            m = self.mesh(top, p["name"], (pts, faces, list(M[f0:f0 + fn])), [self.mat(k) for k in p["materials"]], p["props"], W, smooth=True)
+            UsdGeom.PrimvarsAPI(m).CreatePrimvar("stone_tone", Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.vertex).Set(
+                Vt.FloatArray([c / 128.0 for c in C[v0:v0 + vn]]))
 
     def features(self):
         S, hero = self.spec, self.spec.get("hero") or self.spec.get("temple")
@@ -751,7 +814,7 @@ class Exporter:
             path = self.child(top, layer)
             UsdGeom.PointInstancer.Define(self.stage, path)
             self.scope(path + "/Prototypes")
-            protos, ids, pos, quats, scales, here, show = [], [], [], [], [], {}, {}
+            protos, ids, pos, quats, scales, here, show, heroes = [], [], [], [], [], {}, {}, {}
             for ki, kd in kinds:
                 mine = self.prototypes(path + "/Prototypes", kd)
                 L = kd.get("library") or {}
@@ -767,18 +830,22 @@ class Exporter:
                     scales.append((w, d, h))
                 protos += mine
                 here[kd["name"]] = len(by_kind[ki])
+                if kd.get("hero"):
+                    heroes[kd["name"]] = {"preset": kd["hero"]["preset"], "near_m": kd["hero"]["near_m"]}
                 if kd.get("show_m"):
                     show[kd["name"]] = kd["show_m"]
             pi = self.instancer(path, protos, ids, pos, quats, scales)
             note(pi.GetPrim(), entry, layer=layer, counts=here, count=len(ids), show_m=show or None,
-                 generated=True)
+                 generated=True, heroes=heroes or None,
+                 not_carried="the hero trees drawn near the camera: see heroes" if heroes else None)
             counts.update(here)
 
     def economy(self):
         E = self.spec.get("economy")
         if not E:
             return
-        tracks = [(t, r) for t in E.get("tracks", []) for r in t.get("ribbons", []) if len(r["rows"]) > 1]
+        tracks = [(t, r) for t in E.get("tracks", []) for r in t.get("ribbons", [])
+                  if len(r["rows"]) > 1 and not (t.get("worn") and self.spec["terrain"].get("near"))]
         inst = E.get("instances") or {}
         if not (tracks or inst.get("count")):
             return
@@ -790,6 +857,42 @@ class Exporter:
                       [self.mat("sea" if r["material"] == "water" else r["material"])], t, E, mode=t.get("mode"))
         if inst.get("count"):
             self.instances("/World/Economy/Instances", inst, E.get("layers", {}), E, self.counts["economy"])
+
+    def grass(self):
+        """The ground cover, each clump leaning as the mean wind has it: the gusts are Blender's."""
+        g = self.spec.get("grass")
+        if not (g and g.get("count")):
+            return
+        rules, job = K.render_rules(), self.job
+        wind = rules["wind_config"](self.spec)
+        lean = rules["GRASS_BEND"] * rules["wind_waves"](wind)[0] if wind else 0.0
+        toward = math.radians(270.0 - wind["from_deg"]) if wind else 0.0
+        V, M, T = job.floats(g["verts"]), job.bytes(g["mats"]), array.array("i")
+        with open(job.file(g["tris"]), "rb") as fh:
+            T.frombytes(fh.read())
+        if sys.byteorder == "big":
+            T.byteswap()
+        path, protos = "/World/GroundCover", []
+        UsdGeom.PointInstancer.Define(self.stage, path)
+        self.scope(path + "/Prototypes")
+        mats = {k: [put_material(self.stage, self.child("/World/Materials", "grass_%s_%s" % (k, m)), tuple(c), 0.55)
+                    for m, c in zip(g["materials"], cols)] for k, cols in g["colors"].items()}
+        for i, v in enumerate(g["variants"]):
+            (v0, vn), (t0, tn) = v["verts"], v["tris"]
+            pts = [tuple(V[3 * q:3 * q + 3]) for q in range(v0, v0 + vn)]
+            pts = [rules["bent"](p, v["h"], lean) for p in pts] if lean else pts
+            used = sorted(set(M[t0:t0 + tn]))
+            m = self.mesh(path + "/Prototypes", "%s_%02d" % (v["kind"], i),
+                          (pts, [tuple(T[3 * q:3 * q + 3]) for q in range(t0, t0 + tn)],
+                           [used.index(x) for x in M[t0:t0 + tn]]), [mats[v["kind"]][u] for u in used], g, generated=True)
+            protos.append(m.GetPath())
+        rows, k = job.floats(g["rows"]), g["stride"]
+        R = [rows[i:i + k] for i in range(0, len(rows), k)]
+        pi = self.instancer(path, protos, [int(r[6]) for r in R], [(r[0], r[1], r[2]) for r in R],
+                            [(math.cos((r[3] + toward) / 2), 0, 0, math.sin((r[3] + toward) / 2)) for r in R],
+                            [(r[4], r[4], r[5]) for r in R])
+        note(pi.GetPrim(), g, count=len(R), reach_m=g["params"]["reach_m"], wind=wind, generated=True,
+             not_carried="the gusts: every clump leans as the mean wind has it" if wind else None)
 
     def banks(self):
         B = self.spec.get("banks")
@@ -841,7 +944,7 @@ class Exporter:
             cam = UsdGeom.Camera.Define(self.stage, self.child(top, c["name"]))
             ortho = "ortho_scale" in c
             cam.CreateProjectionAttr(UsdGeom.Tokens.orthographic if ortho else UsdGeom.Tokens.perspective)
-            cam.CreateClippingRangeAttr(Gf.Vec2f(1.0, 120000.0))
+            cam.CreateClippingRangeAttr(Gf.Vec2f(0.05 if self.spec["terrain"].get("near") else 1.0, 120000.0))
             op, big = cam.AddTransformOp(), float(max(w, h))
             wide, tall, lens = cam.CreateHorizontalApertureAttr(), cam.CreateVerticalApertureAttr(), cam.CreateFocalLengthAttr()
             for t, f in self.samples(c):
@@ -886,10 +989,99 @@ class Exporter:
             dome = Gf.Matrix4d(0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, 0, 0, 0, 1)
             turn = Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), -hdri.get("rotation_deg", 0.0)))
             sky.AddTransformOp().Set(dome * turn)
+        elif rules["sky_config"](W):
+            # UsdLux has no sky model: an even dome of the clear sky's mean colour stands in for it
+            c, el = rules["sky_config"](W), rules["keyed_at"](S, rules["SUN_FIELDS"], self.samples(S)[0][1])
+            sky.CreateColorAttr(Gf.Vec3f(*K.sky_light(el["elevation_deg"])))
+            sky.CreateIntensityAttr(float(c["strength"]))
+            note(sky.GetPrim(), {}, W, not_carried="a physical sky (world.sky), here an even dome of its mean colour")
         else:
             sky.CreateColorAttr(Gf.Vec3f(*linear(W.get("color", "#c9d3d6"))))
             sky.CreateIntensityAttr(float(W.get("strength", 0.35)))
         note(sky.GetPrim(), hdri or {}, W)
+
+
+    def air(self):
+        """Volumes name their baked files, one a frame; a fire is a normalized SphereLight whose
+        intensity gives the irradiance the kit's lamp does, E = lamp W / (4 pi r2)."""
+        rules = K.render_rules()
+        vols, fires = rules["volume_config"](self.spec), rules["fire_config"](self.spec)
+        if not (vols or fires):
+            return
+        top, fr = self.scope("/World/Air"), (self.spec.get("render") or {}).get("frames")
+        fps = rules["frame_config"](self.spec)["fps"]
+        for v in vols:
+            if "file" not in v:
+                raise UsdExportError("volume %s is not baked; run site_volumes.py on the job" % v["name"])
+            vol = UsdVol.Volume.Define(self.stage, self.child(top, v["name"]))
+            field = UsdVol.OpenVDBAsset.Define(self.stage, str(vol.GetPath()) + "/density")
+            field.CreateFieldNameAttr("density")
+            vol.CreateFieldRelationship("density", field.GetPath())
+            os.makedirs(os.path.join(self.out, "volumes"), exist_ok=True)
+            moving = "####" in v["file"]
+            for f in range(fr[0], fr[1] + 1) if moving else (None,):
+                src = self.job.file(v["file"].replace("####", "%04d" % f) if moving else v["file"])
+                rel = "volumes/" + os.path.basename(src)
+                shutil.copyfile(src, os.path.join(self.out, rel))
+                field.CreateFilePathAttr().Set(Sdf.AssetPath("./" + rel),
+                                               Usd.TimeCode(f) if moving else Usd.TimeCode.Default())
+            note(vol.GetPrim(), v, name=v["name"], kind=v["kind"], color=v["color"], unit="density is extinction in 1/m")
+        for f in fires:
+            li = UsdLux.SphereLight.Define(self.stage, self.child(top, f["name"]))
+            li.CreateRadiusAttr(f["size_m"] / 2.0)
+            li.CreateNormalizeAttr(True)
+            li.CreateEnableColorTemperatureAttr(True)
+            li.CreateColorTemperatureAttr(float(f["temperature_k"]))
+            li.AddTranslateOp().Set(Gf.Vec3d(*map(float, f["at"])))
+            power, watts = li.CreateIntensityAttr(), f["lumens"] * rules["LUMEN_WATTS"]
+            for t in range(fr[0] - 1, fr[1] + 2) if fr else (None,):
+                power.Set(watts / math.pi * rules["fire_level"](f, (t or 0) / float(fps)),
+                          Usd.TimeCode.Default() if t is None else Usd.TimeCode(t))
+            note(li.GetPrim(), f, name=f["name"], lumens=f["lumens"], ember_m=f["ember_m"] or None)
+
+
+    def guides(self):
+        """ecosystem_fauna's trails, ranges and watering points, as prims of purpose ``guide``."""
+        entry = self.spec.get("guides")
+        if not entry:
+            return
+        with open(self.job.file(entry["file"]), encoding="utf-8") as fh:
+            g = json.load(fh)
+        top = UsdGeom.Scope.Define(self.stage, "/World/Guides")
+        top.CreatePurposeAttr(UsdGeom.Tokens.guide)          # every prim below inherits it
+        note(top.GetPrim(), entry, counts=g["counts"])
+
+        def curves(name, lines, closed, width, colour):
+            c = UsdGeom.BasisCurves.Define(self.stage, "/World/Guides/" + name)
+            c.CreateTypeAttr(UsdGeom.Tokens.linear)
+            c.CreateWrapAttr(UsdGeom.Tokens.periodic if closed else UsdGeom.Tokens.nonperiodic)
+            c.CreateCurveVertexCountsAttr([len(x) for x in lines])
+            pts = points_of([p for x in lines for p in x])
+            c.CreatePointsAttr(pts)
+            c.CreateExtentAttr(UsdGeom.PointBased.ComputeExtent(pts))
+            c.CreateWidthsAttr([width])
+            c.SetWidthsInterpolation(UsdGeom.Tokens.constant)
+            c.CreateDisplayColorAttr([Gf.Vec3f(*linear(colour))])
+            note(c.GetPrim(), entry, name=name, count=len(lines))
+            return c
+        # a path of one point starts on the water: a curve needs two
+        paths = [dict(p, points=p["points"] * 2, traffic=p["traffic"] * 2) if len(p["points"]) == 1 else p
+                 for p in g["paths"]]
+        if paths:
+            c = curves("Trails", [p["points"] for p in paths], False, 1.0, "#8c4019")
+            api = UsdGeom.PrimvarsAPI(c)
+            api.CreatePrimvar("traffic", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(
+                [t for p in paths for t in p["traffic"]])
+            api.CreatePrimvar("lengthM", Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.uniform).Set(
+                [float(p["length_m"]) for p in paths])
+        for name, colour in (("horse_range", "#f2bf33"), ("wolf_ground", "#bf0099")):
+            if g["ranges"].get(name):
+                curves(name, g["ranges"][name], True, 2.0, colour)
+        for p in g["water"]:
+            x = UsdGeom.Xform.Define(self.stage, self.child("/World/Guides/Water", "Point"))
+            x.AddTranslateOp().Set(Gf.Vec3d(*p))
+        if g["water"]:
+            note(UsdGeom.Scope.Define(self.stage, "/World/Guides/Water").GetPrim(), entry, count=len(g["water"]))
 
 
 def look(eye, target):

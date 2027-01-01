@@ -66,7 +66,7 @@ UA = "groundup-ambientcg/1"
 PINS = paths.caller_file("GROUNDUP_AMBIENTCG_PINS", "ambientcg_pins.json")
 # A map's name in the zip ends _<Suffix>.<ext>; the role is what the scene kit wires it to.
 ROLES = {"Color": "color", "NormalGL": "normal", "Roughness": "roughness",
-         "Displacement": "displacement", "AmbientOcclusion": "ao"}
+         "Displacement": "displacement", "AmbientOcclusion": "ao", "Opacity": "opacity"}
 DEFAULT_MAPS = ("Color", "NormalGL", "Roughness")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".exr")
 

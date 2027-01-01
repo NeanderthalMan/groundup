@@ -68,6 +68,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -75,6 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import paths  # noqa: E402
+import site_context as SC  # noqa: E402
 MAC_BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 
 
@@ -223,12 +225,90 @@ def render_rules():
 def render_problems(spec):
     """What the render half would refuse (exit 2) in the spec's output, frames and keys."""
     R, bad = render_rules(), []
-    for check in (lambda: R["output_config"](spec.get("render") or {}), lambda: R["frame_config"](spec)):
+    for check in (lambda: R["output_config"](spec.get("render") or {}), lambda: R["frame_config"](spec),
+                  lambda: R["volume_config"](spec), lambda: R["fire_config"](spec),
+                  lambda: R["sky_config"](spec.get("world") or {}), lambda: R["wind_config"](spec)):
         try:
             check()
         except ValueError as exc:
             bad.append(str(exc))
     return bad
+
+
+# The direct sun of Blender's own physical sky, as linear Rec.709 irradiance: what it is above the
+# air, and the optical depth one air mass adds per unit of air and of aerosol. Fitted to Cycles
+# renders of a white plane under its sun disc (4.2, elevations 2-90 deg); it is within 6% of them
+# from 10 deg up, so the kit's sun lamp and the sky behind it agree.
+SUN_TOP = (164.0, 144.0, 134.1)
+SUN_AIR = (0.0386, 0.0885, 0.2244)
+SUN_AEROSOL = 0.0331
+SKY_STRENGTH = 7.0 / 131.1         # a clear overhead sun is then the kit's default energy, 7
+
+
+def clear_sun(elevation_deg, air=1.0, aerosol=1.0, flux=1.0, strength=SKY_STRENGTH):
+    """(energy, "#rrggbb") of the sun lamp under a clear physical sky. Below the horizon: 0."""
+    if elevation_deg <= 0:
+        return 0.0, "#ffffff"
+    mass = 1.0 / (math.sin(math.radians(elevation_deg))          # Kasten and Young 1989
+                  + 0.50572 * (elevation_deg + 6.07995) ** -1.6364)
+    rgb = [top * math.exp(-(a * air + SUN_AEROSOL * aerosol) * mass) for top, a in zip(SUN_TOP, SUN_AIR)]
+    peak = max(rgb)
+    srgb = [12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055 for c in (v / peak for v in rgb)]
+    return peak * strength * flux, "#%02x%02x%02x" % tuple(int(round(255 * c)) for c in srgb)
+
+
+# The same sky's own light on level ground, by sun elevation (the same renders, one unit of each).
+SKY_LIGHT = ((-10, (0, 0, 0)), (-5, (0.02, 0.02, 0.03)), (-2, (0.31, 0.34, 0.42)), (2, (2.0, 2.3, 2.41)),
+             (5, (3.19, 3.93, 4.45)), (10, (4.53, 5.71, 7.11)), (20, (6.0, 7.52, 10.09)),
+             (40, (7.17, 8.96, 12.69)), (60, (7.6, 9.54, 13.88)), (90, (7.76, 9.79, 14.47)))
+
+
+def sky_light(elevation_deg):
+    """Mean radiance (linear Rec.709) of a clear sky at strength 1, for a reader with no sky model."""
+    e = max(SKY_LIGHT[0][0], min(90.0, elevation_deg))
+    for (e0, a), (e1, b) in zip(SKY_LIGHT, SKY_LIGHT[1:]):
+        if e <= e1:
+            t = (e - e0) / (e1 - e0)
+            return tuple((x + (y - x) * t) / math.pi for x, y in zip(a, b))
+
+
+def resolve_sun(spec, ctx):
+    """Turn a dated sun into the numbers a job carries. ``spec["sun"]`` may name ``date``
+    ("MM-DD" or a day of the year) and ``hour`` (local solar time) in place of a direction; the
+    direction, energy and colour come from ``ctx``'s latitude and orbit, and a physical sky goes
+    into ``world.sky`` unless the world already has a sky or an HDRI. Whatever the spec gives
+    explicitly stays: a sun with its own ``azimuth_deg`` and ``elevation_deg`` is left alone.
+    Records what it derived, and from what, under ``sun.derived``. Returns ``spec``."""
+    sun = spec["sun"]
+    if "date" not in sun and "hour" not in sun:
+        return spec
+    if "azimuth_deg" in sun and "elevation_deg" in sun:
+        return spec
+    if "azimuth_deg" in sun or "elevation_deg" in sun:
+        raise ValueError("sun: give both azimuth_deg and elevation_deg, or neither with a date and hour")
+    if "date" not in sun or "hour" not in sun:
+        raise ValueError("sun: a dated sun needs both date and hour")
+    if sun.get("keys"):
+        raise ValueError("sun: a dated sun cannot carry keys; key azimuth_deg and elevation_deg instead")
+    ctx = SC.get(ctx)
+    at = SC.sun_at(ctx.lat, ctx.orbit, sun["date"], sun["hour"])
+    world = spec.setdefault("world", {})
+    if "sky" not in world and "hdri" not in world:
+        world["sky"] = {}
+    sky = render_rules()["sky_config"](world) or render_rules()["sky_config"]({"sky": {}})
+    if "sky" in world:
+        world["sky"] = dict(sky, strength=round(sky["strength"] * at["flux"], 6))
+    energy, colour = clear_sun(at["elevation_deg"], sky["air"], sky["aerosol"], at["flux"], sky["strength"])
+    given = [k for k in ("energy", "color") if k in sun]
+    sun["azimuth_deg"], sun["elevation_deg"] = round(at["azimuth_deg"], 4), round(at["elevation_deg"], 4)
+    sun.setdefault("energy", round(energy, 4))
+    sun.setdefault("color", colour)
+    src = ctx.climate.get("orbit") if isinstance(ctx.climate, dict) else None
+    sun["derived"] = {"lat": ctx.lat, "orbit": list(ctx.orbit), "declination_deg": round(at["declination_deg"], 4),
+                      "flux": round(at["flux"], 6), "given": given,
+                      "source": "site_context.sun_at for %s, %s at %g h local solar time%s" % (
+                          ctx.name, sun["date"], sun["hour"], "; orbit: %s" % (src,) if src else "")}
+    return spec
 
 
 def camera_at(cam, frame):
@@ -330,7 +410,7 @@ SCATTER_LAYERS = ("trees", "reeds", "hulls", "clutter")
 # site_scene_blender.py refuses (exit 3) a spec that names any version but its own KIT_VERSION, so
 # the stamp is this one number and never a literal in a scene. site_scene_kit_selftest.py reads
 # the render half's KIT_VERSION and fails until this one follows a bump there.
-KIT_VERSION = 7
+KIT_VERSION = 8
 
 # kind: (layer, prototype shape, material, material2, params, width / height)
 SCATTER_KINDS = {
@@ -375,6 +455,32 @@ SCATTER_KINDS = {
     # the ecosystem layer's alder-willow carr, on the broadleaf prototype
     "alder": ("trees", "broadleaf", "bark", "broadleaf", {"crown": 0.25, "trunk": 0.1}, 0.5),
     "willow": ("trees", "broadleaf", "bark", "olive_leaf", {"crown": 0.15, "trunk": 0.12}, 0.9),
+    # a lived-in street and its workshops (kit v8), placed by ScatterOut.prop at PROP_SIZES
+    "anvil": ("clutter", "anvil", "log", "slag", {}, None),
+    "bellows": ("clutter", "bellows", "timber", "hide", {}, None),
+    "quench_trough": ("clutter", "trough", "wet_timber", "water", {}, None),
+    "barrel": ("clutter", "barrel", "timber", "slag", {}, None),
+    "basket": ("clutter", "basket", "reed", "chaff", {}, None),
+    "pot": ("clutter", "pot", "clay", "charcoal", {}, None),
+    "bench": ("clutter", "bench", "timber", "timber", {}, None),
+    "hanging_cloth": ("clutter", "hanging_cloth", "timber", "linen", {}, None),
+    "charcoal_heap": ("clutter", "heap", "charcoal", "charcoal", {"lumps": 110, "size": 0.6}, None),
+    "ore_heap": ("clutter", "heap", "iron_red", "iron_red", {"lumps": 70, "seed": 2}, None),
+    "slag_heap": ("clutter", "heap", "slag", "slag", {"lumps": 55, "size": 1.3, "seed": 3}, None),
+    "street_cart": ("clutter", "cart", "timber", "chaff", {}, None),
+    "street_fence": ("clutter", "fence_run", "timber", "timber", {"posts": 2}, None),
+    "woodpile": ("clutter", "log_pile", "log", "log", {}, None),
+}
+# What ScatterOut.prop draws each at: (w, d, h) in metres, the least and the most. GENERATED, from
+# what each has to do: an anvil's face at the knuckles of a standing smith, a bench at knee height.
+PROP_SIZES = {
+    "anvil": ((0.55, 0.32, 0.72), (0.75, 0.42, 0.85)), "bellows": ((1.4, 0.7, 0.9), (1.9, 0.95, 1.15)),
+    "quench_trough": ((1.0, 0.45, 0.5), (1.6, 0.6, 0.65)), "barrel": ((0.55, 0.55, 0.75), (0.7, 0.7, 0.95)),
+    "basket": ((0.35, 0.35, 0.3), (0.6, 0.6, 0.5)), "pot": ((0.22, 0.22, 0.28), (0.5, 0.5, 0.65)),
+    "bench": ((1.2, 0.3, 0.42), (2.0, 0.38, 0.48)), "hanging_cloth": ((2.6, 0.25, 1.8), (4.2, 0.3, 2.1)),
+    "charcoal_heap": ((1.0, 0.9, 0.35), (2.2, 1.9, 0.8)), "ore_heap": ((0.8, 0.7, 0.3), (1.8, 1.5, 0.65)),
+    "slag_heap": ((0.9, 0.8, 0.25), (2.4, 2.0, 0.7)), "street_cart": ((2.0, 1.1, 1.2), (2.6, 1.35, 1.5)),
+    "street_fence": ((1.8, 0.1, 0.9), (2.4, 0.12, 1.15)), "woodpile": ((1.2, 0.7, 0.6), (2.2, 1.1, 1.0)),
 }
 AFLOAT_KINDS = ("hull_moored", "hull_afloat")    # what check_scatter holds to water
 
@@ -480,6 +586,62 @@ class ScatterOut:
         self.count = [0] * len(self.kinds)
         ue, un, ve, vn = axes
         self._axis = lambda a, b: (a * ue + b * ve, a * un + b * vn)
+        self.meshes = {}                     # kinds drawn from a pinned mesh: name -> (layer, library entry, size)
+
+    def layer_of(self, kind):
+        return self.meshes[kind][0] if kind in self.meshes else SCATTER_KINDS[kind][0]
+
+    def mesh_kind(self, name, asset, out_dir, layer="clutter", root=None):
+        """Add a kind drawn from a premade mesh (.glb or .obj), through the licence gate of meshes.py.
+
+        ``asset`` is ``{"path", "licence"}``, the path as that module has it: relative to the caller's
+        project, with its ``.md`` sidecar beside it. A licence that does not allow a commercial
+        release, a sidecar that disagrees, or bytes that are not the pinned ones raise MeshError and
+        stop the build. The mesh is copied into the job, and its sha256, licence and credit go on
+        the kind. Place it with ``place``. Returns its size in metres, (w, d, h)."""
+        import meshes
+        if name in self.index:
+            raise ValueError("there is already a scatter kind %r" % name)
+        if layer not in SCATTER_LAYERS:
+            raise ValueError("no scatter layer %r (known: %s)" % (layer, ", ".join(SCATTER_LAYERS)))
+        bad = meshes.licence_problems(asset, root)
+        if bad:
+            raise meshes.MeshError("; ".join(bad))
+        src, sha = meshes.fetch(asset["path"], root)
+        side = meshes.sidecar(asset["path"], root)
+        stem, ext = os.path.splitext(os.path.basename(asset["path"]))
+        rel = "meshes/%s-%s.glb" % (re.sub(r"[^A-Za-z0-9_-]+", "_", stem), sha[:12])
+        os.makedirs(os.path.join(out_dir, "meshes"), exist_ok=True)
+        if ext.lower() == ".glb":
+            shutil.copyfile(src, os.path.join(out_dir, rel))
+        elif ext.lower() == ".obj":
+            write_glb(os.path.join(out_dir, rel), *meshes.read_obj(src))
+        else:
+            raise meshes.MeshError("%s: a scatter kind takes a .glb or an .obj" % asset["path"])
+        size = glb_size(os.path.join(out_dir, rel))
+        entry = {"preset": "mesh_" + name, "files": [rel], "paint": "own", "id": asset["path"], "sha256": sha,
+                 "licence": asset["licence"], "credit": side.get("attribution"), "page": side.get("source_url") or side.get("url"),
+                 "source": "a premade mesh, pinned by sha256 and admitted by meshes.py"}
+        self.meshes[name] = (layer, {k: v for k, v in entry.items() if v}, size)
+        self.index[name] = len(self.kinds)
+        self.kinds.append(name)
+        self.count.append(0)
+        if len(self.kinds) > 256:
+            raise ValueError("a job holds 256 scatter kinds at most")
+        return size
+
+    def place(self, kind, u, v, z, tu=1.0, tv=0.0, height=None):
+        """Stand a mesh kind at its own size, or at ``height`` metres tall in its own proportions."""
+        w, d, h = self.meshes[kind][2]
+        k = (height / h) if height else 1.0
+        return self.add(kind, u, v, z, w * k, d * k, h * k, tu, tv)
+
+    def prop(self, kind, u, v, z, rnd, tu=1.0, tv=0.0, sink=0.02):
+        """Stand a street or workshop prop at a size drawn from PROP_SIZES."""
+        lo, hi = PROP_SIZES[kind]
+        t = rnd.random()
+        w, d, h = (a + (b - a) * min(1.0, max(0.0, t + rnd.uniform(-0.15, 0.15))) for a, b in zip(lo, hi))
+        return self.add(kind, u, v, z - sink, w, d, h + sink, tu, tv)
 
     def on(self, layer):
         return layer in self.layers
@@ -488,7 +650,7 @@ class ScatterOut:
         """One item standing at plan (u, v) on z, w along the plan direction (tu, tv), d across
         it, h tall; ``roll`` (radians) heels it about its own length (a hull on a beach).
         Returns False when its layer is off."""
-        if SCATTER_KINDS[kind][0] not in self.layers:
+        if self.layer_of(kind) not in self.layers:
             return False
         e, n = self.uv_to_en(u, v)
         ax, ay = self._axis(tu, tv)
@@ -560,7 +722,9 @@ class ScatterOut:
             if blocked and blocked(x, y, 1.5):
                 continue
             z = z_fn(x, y)
-            if kind == "rack":
+            if kind in PROP_SIZES:
+                ok = self.prop(kind, x, y, z, rnd, tu, tv)
+            elif kind == "rack":
                 L = rnd.uniform(2.5, 4.0)
                 ok = self.add("rack", x, y, z - 0.1, L, rnd.uniform(0.8, 1.2), rnd.uniform(1.6, 2.0) + 0.1, tu, tv)
             elif kind == "stone_stack":
@@ -580,6 +744,10 @@ class ScatterOut:
             self.kind.tofile(fh)
         kinds = []
         for i, k in enumerate(self.kinds):
+            if k in self.meshes:
+                kinds.append({"name": k, "layer": self.meshes[k][0], "shape": "box", "material": "timber",
+                              "material2": "timber", "params": {}, "count": self.count[i], "library": self.meshes[k][1]})
+                continue
             layer, shape, m1, m2, params, _aspect = SCATTER_KINDS[k]
             kinds.append({"name": k, "layer": layer, "shape": shape, "material": m1,
                           "material2": m2, "params": params, "count": self.count[i]})
@@ -590,6 +758,63 @@ class ScatterOut:
                 "layers": {L: (L in self.layers) for L in SCATTER_LAYERS},
                 "band": self.band, "band_source": BANDS[self.band]["source"] if self.band else None,
                 "seed": seed, "source": source, "generated": True}
+
+
+def write_glb(path, verts, faces):
+    """A plain .glb of one mesh from z-up vertices in metres and polygon faces."""
+    pos = array.array("f", (c for x, y, z in verts for c in (x, z, -y)))
+    idx = array.array("I", (i for f in faces for k in range(1, len(f) - 1) for i in (f[0], f[k], f[k + 1])))
+    if sys.byteorder == "big":
+        pos.byteswap(), idx.byteswap()
+    a, b = pos.tobytes(), idx.tobytes()
+    cols = [[v[0] for v in verts], [v[2] for v in verts], [-v[1] for v in verts]]
+    low, high = [array.array("f", [m(c) for c in cols]).tolist() for m in (min, max)]
+    head = json.dumps({"asset": {"version": "2.0", "generator": "groundup"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                       "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+                       "buffers": [{"byteLength": len(a) + len(b)}],
+                       "bufferViews": [{"buffer": 0, "byteLength": len(a)}, {"buffer": 0, "byteOffset": len(a), "byteLength": len(b)}],
+                       "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(verts), "type": "VEC3", "min": low, "max": high},
+                                     {"bufferView": 1, "componentType": 5125, "count": len(idx), "type": "SCALAR"}]}).encode()
+    head += b" " * (-len(head) % 4)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<4sII", b"glTF", 2, 28 + len(head) + len(a) + len(b)))
+        fh.write(struct.pack("<I4s", len(head), b"JSON") + head + struct.pack("<I4s", len(a) + len(b), b"BIN\0") + a + b)
+
+
+def glb_size(path):
+    """(w, d, h) in metres of a .glb's default scene, z up, from its accessors' bounds."""
+    with open(path, "rb") as fh:
+        magic, _, _ = struct.unpack("<4sII", fh.read(12))
+        if magic != b"glTF":
+            raise ValueError("%s is not a .glb" % path)
+        g = json.loads(fh.read(struct.unpack("<I4s", fh.read(8))[0]))
+    pts = []
+
+    def local(n):
+        if "matrix" in n:
+            m = n["matrix"]
+            return lambda p: tuple(sum(m[4 * c + r] * p[c] for c in range(3)) + m[12 + r] for r in range(3))
+        (x, y, z, w), s, t = n.get("rotation", (0, 0, 0, 1)), n.get("scale", (1, 1, 1)), n.get("translation", (0, 0, 0))
+        R = ((1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)), (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)),
+             (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)))
+        return lambda p: tuple(sum(R[r][c] * s[c] * p[c] for c in range(3)) + t[r] for r in range(3))
+
+    def walk(i, up):
+        n = g["nodes"][i]
+        here = local(n)
+        both = lambda p: up(here(p))
+        if "mesh" in n:
+            for pr in g["meshes"][n["mesh"]]["primitives"]:
+                a = g["accessors"][pr["attributes"]["POSITION"]]
+                pts.extend(both((x, y, z)) for x in (a["min"][0], a["max"][0]) for y in (a["min"][1], a["max"][1]) for z in (a["min"][2], a["max"][2]))
+        for c in n.get("children", []):
+            walk(c, both)
+    for r in g["scenes"][g.get("scene", 0)]["nodes"]:
+        walk(r, lambda p: p)
+    if not pts:
+        raise ValueError("%s holds no mesh" % path)
+    x, y, z = (max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3))
+    return x, z, y
 
 
 PROCLIB_DIR = "proclib"     # where proclib_attach copies a kind's models inside the job folder
@@ -684,6 +909,52 @@ def proclib_attach(kinds, out_dir, library=None, season=None, state=None, bearin
             if axes == {"+x"} and bearing is not None:
                 kd["library"]["yaw"] = math.radians(90.0 - float(bearing))
         done += 1
+    return done
+
+
+def hero_attach(kinds, out_dir, library, want, near_m=40.0):
+    """Give scatter kinds a hero tree within ``near_m`` of the camera (proclib_hero.py).
+
+    ``want`` is {kind name: hero preset}, naming only what the shot has in frame; ``library`` is
+    the folder the heroes were baked into. Every seed baked of the preset is copied into the job,
+    with its textures, and named on the kind as ``hero``; past ``near_m`` the kind is drawn as it
+    was. Returns how many kinds got one. A preset with no bake is an error, since a shot that asks
+    for a hero and quietly renders a stand-in is worse than one that stops."""
+    done = 0
+    src = os.path.join(library, "hero")
+    for kd in kinds:
+        preset = want.get(kd["name"])
+        if not preset:
+            continue
+        recs = []
+        for f in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+            if f.endswith(".json"):
+                with open(os.path.join(src, f), encoding="utf-8") as fh:
+                    r = json.load(fh)
+                if r.get("preset") == preset:
+                    recs.append(r)
+        if not recs:
+            raise ValueError("no hero %r in %s (python3 proclib_hero.py bake %s)" % (preset, src, preset))
+        dst = os.path.join(out_dir, PROCLIB_DIR, "hero")
+        os.makedirs(os.path.join(dst, "textures"), exist_ok=True)
+        rel = PROCLIB_DIR + "/hero/"
+        hero = {"preset": preset, "near_m": float(near_m), "source": recs[0]["source"].rsplit(", seed", 1)[0],
+                "files": [], "triangles": []}
+        for r in recs:
+            shutil.copyfile(os.path.join(src, r["glb"]), os.path.join(dst, r["glb"]))
+            hero["files"].append({"file": rel + r["glb"], "height_m": r["height_m"], "sha256": r["glb_sha256"]})
+            hero["triangles"].append(r["tris"])
+        for part in ("bark", "leaf"):
+            p = json.loads(json.dumps(recs[0][part]))
+            for m in p["maps"].values():
+                shutil.copyfile(os.path.join(src, m["file"]), os.path.join(out_dir, rel + m["file"]))
+                m["file"] = rel + m["file"]
+            hero[part] = p
+        kd["hero"] = hero
+        done += 1
+    missing = sorted(set(want) - {k["name"] for k in kinds})
+    if missing:
+        raise ValueError("no scatter kind %s to make a hero of" % ", ".join(missing))
     return done
 
 
@@ -2149,12 +2420,16 @@ def wall_tower_problems(spec, proud_m=1.5, select=None):
     buildings, and no footprint test sees that: the spec showed no overlaps (dv-k4n.400).
     Every ``cyl`` point named a tower whose centre is within its radius plus the wall's
     half-thickness of a wall's centre line must have radius at least half-thickness +
-    ``proud_m``."""
+    ``proud_m``. So must every entry of ``towers`` (site_masonry.py), a square one by half its
+    narrower side."""
     bad = []
     walls = wall_centrelines(spec, select)
-    for pt in spec.get("points", []):
+    laid = [{"props": {"name": t["name"]}, "shape": "cyl", "at": t["at"],
+             "dims": [t.get("r", 4.0) if t.get("shape", "round") == "round" else min(t.get("w", 8.0), t.get("d", 8.0)) / 2]}
+            for t in spec.get("towers") or []]
+    for pt in spec.get("points", []) + laid:
         nm = pt["props"].get("name", "")
-        if pt.get("shape") != "cyl" or "tower" not in nm.lower():
+        if pt.get("shape") != "cyl" or ("tower" not in nm.lower() and pt not in laid):
             continue
         r = pt["dims"][0]
         for wname, half, segs in walls:

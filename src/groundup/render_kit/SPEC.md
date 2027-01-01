@@ -46,6 +46,51 @@ where ground turns to `cliff_rock`), `plot` (`[w, d]` of a field plot in metres)
 colours for field plots), `fields` (`[low_m, high_m]` band where plots appear, or `null` for no
 fields), `land_zones` (zone ids the height colouring applies to).
 
+`near` (optional, kit v8) is the same ground refined toward the cameras, written by
+`site_ground.refine`. It replaces the grid's mesh; the grid stays in the job, since the land
+colouring is read from it. One mesh with no seams: cells split in four toward the camera's path, and
+a cell beside a smaller one has that one's corner in its outline.
+
+| Key | Meaning |
+|---|---|
+| `verts`, `loops`, `sizes` | files: float32 `[e, n, z]` a vertex; int32 vertex indices, face after face; uint8 corners a face (4 to 8) |
+| `layers`, `layer_names` | file of uint8 shares, 255 being all, one row a vertex: `soil`, `grass`, `scree`, `rock`, `wet`, `silt`, `wear` (over the rest), and `near`, which fades the ground's materials into the land colouring with distance |
+| `materials` | optional `{layer: key}`: paint a layer with a `pbr` or `palette` material instead of the built-in look |
+| `params`, `counts`, `moved`, `cameras`, `sha256`, `source` | how it was made: the finest cell and its share of the distance, how many scattered things were moved onto it, and each camera's least height over it |
+
+Two optional keys elsewhere in the spec shape this ground, and only with `near`:
+
+- An economy track with `"worn": true` is trodden into the ground. Its ribbons are not drawn.
+- `rivers`: `[{"name", "points": [[e, n, width_m], ...], "speed_ms"?, "source"?, "rows"}]`, points in
+  order downstream. `site_ground.refine` cuts the bed and banks and adds `rows`, the water surface,
+  `[e, n, z, half_width, metres downstream]`, which never rises. It is empty for a river more than
+  700 m from every camera. Ripples run downstream at `speed_ms`, or at a speed set by the fall. The
+  water is the palette's `river`.
+
+Relief down to the finest cell (0.1 m by default) is in the mesh. Finer grain, a few centimetres
+high at most, is bump shading. With `near` a camera sees from 5 cm; without it, from 1 m.
+
+## grass, wind
+
+Added in kit v8. Ground cover by the clump near the cameras, written by `site_grass.sow` after
+`site_ground.refine`. The script instances the clumps and never realises them.
+
+| Key | Meaning |
+|---|---|
+| `rows`, `count`, `stride` 8 | file of float32 `[e, n, z, yaw, width, height, variant, phase]`; yaw is a small turn either side of downwind |
+| `variants` | `[{"kind", "h", "verts": [first, count], "tris": [first, count]}]`, slices of the three files below |
+| `verts`, `tris`, `mats`, `materials` | files: float32 points of each clump upright, int32 corners, uint8 index into `materials` for each triangle |
+| `colors` | `{kind: [[r, g, b], ...]}`, linear, one for each of `materials` |
+| `params`, `sha256`, `source` | how it was made. Cover is full to `full_m` from the camera's path, thinner with wider blades beyond, and gone at `reach_m` |
+
+`wind` is `{"from_deg", "speed_ms", "gust", "seed"}`: the compass bearing it blows from, its mean
+speed (0 to 60 m/s), how gusty it is (0 to 1) and which gusts. Without it the grass stands still.
+Each clump is built in 12 poses, upright to fully bent. At every frame it takes the pose the wind
+there calls for. The gusts are six waves travelling downwind (`wind_waves` and `wind_at` in the
+script's render rules), so anything else that should bend can read the same wind.
+
+`result.json` reports `grass`: `{"instances", "triangles_drawn", "reach_m"}`.
+
 ## palette, metallic
 
 `palette`: `{"name": ["#rrggbb", roughness]}`, added to or replacing the built-in materials.
@@ -64,6 +109,76 @@ Swept solids. Each is `{"rows": ROWS, "material": ...,
 "props": {"name": ..., ...}}`, where ROWS is a list of `[le, ln, re, rn, z_top, z_bottom]`. A row is a cross-section: the left and right edges in plan and the
 top and bottom heights. A line with `"props": {"generated": true}` goes in the fill collection,
 and a line with material `water` gets the sea's material.
+
+## masonry, paving, gates, towers
+
+Stonework near the camera, added in kit v8. A wall or a line is a smooth strip; these keys ask for
+stones to be laid on it. `python3 site_masonry.py JOB` lays them and adds `stonework` to the spec,
+and `render_kit/make_example_job.py OUT_DIR --near` makes a job that uses them all. A job that asks
+for stonework and has not been laid exits 2. An unknown key or choice is refused.
+
+Stones are made within 60 m of a perspective camera's path and get finer toward it, to 2 cm cells.
+If they come to more than 2.5 million faces, all of them are made coarser and `coarsened` says by
+how much. `lay(job_dir, spec, reach_m=, finest_m=, ratio=, max_faces=, seed=)` changes those
+numbers. Gates and towers are built at any distance, without stones beyond the reach. Lengths are in
+metres.
+
+**`walls[i].masonry`** (`true` for the defaults). The wall's `rows` are not changed, so leave a gap
+between two walls where a gate stands.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | `"coursed"` | level courses, or `"rubble"`: uneven stones, some in pairs |
+| `course_m` | 0.34 | height of a course |
+| `depth_m` | 0.05 | how far a stone stands out from its joints |
+| `sides` | `["left", "right"]` | which faces to lay, by the rows' left and right |
+| `coping` | true | slabs along the top |
+| `crenels` | null | a parapet: `{"side": "left", "merlon_m": 1.3, "gap_m": 0.8, "height_m": 0.9, "parapet_m": 0.9, "thick_m": 0.5}` |
+
+**`lines[i].paving`** (`true` for the defaults)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | `"cobble"` | or `"flagstone"`, or `"earth"`: trodden ground with two wheel ruts |
+| `size_m` | 0.17, 0.75 | size of a cobble, a flagstone |
+| `kerb` | true | kerbstones along both edges, inside the line's width |
+| `drain` | `"centre"` | a laid channel, the street falling toward it; `"sides"`, or null for none |
+| `material`, `kerb_material` | the line's | materials |
+
+**`gates`** is a list of gatehouses:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name`, `at`, `base` | required | `at` is its centre `[e, n]`; `base` the height of the passage floor |
+| `axis` | `[1, 0]` | direction of its width, along the wall. Its front is to the right of that |
+| `w`, `d`, `h` | 10, 6, 7.5 | width, depth and height to the foot of the parapet |
+| `foot_m` | 1.5 | how far it goes down past `base`, for ground that falls away |
+| `opening_w`, `opening_h` | 3.6, 4.4 | the passage, to the underside of its head |
+| `head`, `rise_m` | `"arch"`, null | an arch and how far it rises (half the opening's width), or `"lintel"` |
+| `leaves`, `open_deg` | true, 78 | two planked leaves, as high as the arch's springing, and how far they stand open |
+| `crenels` | true | a parapet front and back |
+| `kind`, `course_m`, `depth_m` | | as for a wall |
+| `material`, `leaf_material`, `iron_material` | `grey_block`, `timber`, `slag` | materials |
+
+**`towers`** is a list:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name`, `at`, `base` | required | as for a gate; `base` is its foot |
+| `shape` | `"round"` | `r` 4; or `"square"`, `w` 8, `d` 8 and `axis` |
+| `h` | 10 | height to the foot of the parapet or roof |
+| `strings` | one near the top | heights above `base` of the string courses |
+| `loops` | none | arrow loops, `[{"az_deg": 0, "z": 3, "w": 0.14, "h": 1.1}]`: compass bearing, sill height, size |
+| `top`, `roof_h` | `"crenels"` | or `"cone"`, a shingled roof `roof_h` high (a pyramid on a square tower), or `"flat"` |
+| `kind`, `course_m`, `depth_m` | | as for a wall |
+| `material`, `roof_material` | `grey_block`, `shingle` | materials |
+
+`stonework` is what the baker writes: `verts` (float32 x y z), `loops` (int32, counted from a part's
+first vertex), `sizes` (uint8, corners of each face), `slots` (uint8, a face's index in `materials`)
+and `tones` (uint8 per vertex, 128 leaves the material's colour as it is). `parts` is
+`[{"name", "materials", "props", "stones", "verts", "loops", "faces"}]`, the last three each
+`[first, count]`. Stones are open at the back, where they sit in the wall. Each material's colour
+is multiplied by the tone; its `stone` pattern is not used here.
 
 ## terraces
 
@@ -159,6 +274,41 @@ render half ignores it and draws the archetype.
 | `stone_stack` | three courses of stacked stone | none | none |
 | `fire_pit` | a ring of hearth stones round a bed of ash | the ash | `ring` 0.3; `seg` 10 |
 
+### street props and premade meshes
+
+Added in kit v8, all on the `clutter` layer. New prototypes, each scaled by its row like the others:
+
+| Shape | What it is | `material2` | `params` |
+|---|---|---|---|
+| `anvil` | an anvil on a stump, its horn along `w` | the anvil | none |
+| `bellows` | a forge bellows on a frame, its nozzle along `w` | the hide | `pleats` 4 |
+| `trough` | a hewn trough on two blocks | what it holds | `full` 0.85 |
+| `barrel` | a staved barrel | the hoops | `seg` 14 |
+| `basket` | a woven basket, heaped | what is in it | `seg` 12 |
+| `pot` | a thrown pot | its dark mouth | `seg` 14 |
+| `bench` | a plank on two trestles | none | none |
+| `hanging_cloth` | cloths on a line between two posts | the cloth | `n` 3 |
+| `heap` | a heap of lumps: charcoal, ore, slag | the lumps | `lumps` 60, `size` 1, `seed` 1 |
+
+A kind can be a premade mesh. `ScatterOut.mesh_kind` takes a `.glb` or `.obj` through the licence
+gate in `meshes.py` and copies it into `meshes/`. Its `library` then has `paint: "own"`, which keeps
+the mesh's own materials (without it a library model takes the kind's), and its `sha256`,
+`licence`, `credit` and `page`.
+
+### hero trees
+
+Added in kit v8. A kind may carry `hero`, written by `site_scene_kit.hero_attach` from trees baked
+with `proclib_hero.py`. Nearer than `near_m` to the camera the hero is drawn. Farther off the kind is
+drawn as it would be without one. Each hero is scaled by the row's height and keeps its own
+proportions.
+
+| `hero` key | Meaning |
+|---|---|
+| `files` | `[{"file", "height_m", "sha256"}]`, one `.glb` a seed, its materials `hero_bark` and `hero_leaf` |
+| `near_m` | the distance, 40 by default |
+| `bark`, `leaf` | each texture's `id`, `licence`, `page`, `credit` and `maps`, `{role: {"file", "sha256"}}` |
+| `preset`, `triangles`, `source` | what was baked, and how many triangles each file has |
+
 ## economy
 
 What a place's trades leave on the ground: worked land, tracks, work yards, people, beasts and
@@ -220,7 +370,59 @@ or `"shape": "box"` with `"dims": [w, d, h]` and `"rot_deg"`, plus `material` an
 `sun`: `azimuth_deg` (clockwise from north), `elevation_deg`, optional `energy` and `color`. It may
 carry `keys` and `interp` as a camera does, each key setting any of `azimuth_deg`, `elevation_deg`
 and `energy`. Azimuth is read as a plain number, so a sun that crosses north goes past 360.
-`world`: optional background `color` and `strength`.
+`world`: optional background `color` and `strength`, or an `hdri`, or a `sky`.
+
+`world.sky` is Blender's physical sky, and it follows the sun's direction, keys included. Every
+field is optional and `{}` is a clear day: `air`, `aerosol` (haze and dust) and `ozone`, each 1 for
+a clear day and up to 10; `altitude_m`; `strength`, which defaults to the value that matches a sun
+lamp of energy 7. The sun is still the lamp: the sky draws no disc.
+
+A builder can name a time instead of a direction: `"sun": {"date": "06-21", "hour": 9.5}`, in local
+solar time. `site_scene_kit.resolve_sun(spec, ctx)` turns that into the numbers above from the site
+context's latitude and orbit, adds the energy and colour a clear sky leaves the sun and a
+`world.sky`, and records where they came from in `sun.derived`. A job that still has only a date
+when it reaches Blender is refused (exit 2). A sun with its own azimuth and elevation is left alone.
+
+## volumes, fires
+
+Smoke, haze and firelight. Added in kit v8.
+
+`volumes` is a list of `{"name", "kind", ...}`. `python3 site_volumes.py JOB_DIR` bakes each one to
+OpenVDB in `volumes/` and writes its `file` (with `####` for the frame number when it moves) and
+`sha256` into the spec. A job whose volumes are not baked is refused (exit 2). Smoke moves only when
+the job has `render.frames`; each frame is a function of its time, so a part of a shot matches the
+whole.
+
+| `plume` key | Meaning |
+|---|---|
+| `at` | `[e, n, z]`, where the smoke leaves the vent (required) |
+| `radius_m` 0.6, `spread` 0.18 | its radius there, and how much it gains per metre travelled |
+| `height_m` 40, `rise_ms` 2.5 | the height it levels off at, and its speed leaving the vent |
+| `wind_ms` `[1.5, 0]` | the wind it drifts with, `[e, n]` |
+| `density` 1.2 | extinction at the vent, 1/m; it thins as the plume widens |
+| `turbulence` 0.7 | 0 (smooth) up to 1: how far the edges break up |
+| `voxel_m` | grid cell, default a third of `radius_m` |
+
+| `haze` key | Meaning |
+|---|---|
+| `bounds` | `[e0, n0, e1, n1]` (required) |
+| `base` 0, `falloff_m` 60 | the height it lies at, and the height over which it thins to 1/e |
+| `visibility_m` 8000 | how far one sees through it at the base |
+| `patchy` 0.35 | 0 (even) up to 1 |
+
+Both take `color` (what the smoke scatters), `seed` and `source`.
+
+`fires` is a list of `{"name", "at", "lumens", ...}`: a lamp at a temperature, in the same units as
+the sun, where energy 7 is a 100,000 lux noon. A candle is about 12 lumens, an oil lamp 20 to 50, a
+hearth a few thousand, a large forge fire tens of thousands, so a fire barely shows by day and needs
+`render.exposure` raised by night, as it would in a camera.
+
+| `fires` key | Meaning |
+|---|---|
+| `temperature_k` 1900 | the light's colour; charcoal about 1500, tallow and oil 1900 |
+| `size_m` 0.3 | the flame's width: a wider one throws softer shadows |
+| `flicker` 0.25, `seed` 1 | how far it wavers over the frames, 0 up to 1 |
+| `ember_m` 0 | the width of a heap of glowing coals drawn under the lamp; 0 draws none |
 
 ## cameras
 
@@ -257,6 +459,7 @@ Added in kit v7, all optional:
 |---|---|
 | `output` | the file format, below; without it, 8-bit PNG |
 | `frames` | `[first, last]`, both included: every camera, keyed or not, renders each frame. `--frames a-b` renders part of the range, with the same bytes as the whole |
+| `exposure` | stops added to the PNG's view, default 0. An EXR keeps the scene's own light. Added in kit v8 |
 | `fps` | default 24; 23.976 and the like are kept exactly |
 | `motion_blur` | `true`, or `{"shutter": 0.5}`: how much of a frame the shutter is open, above 0 and at most 1, centred on the frame |
 
@@ -279,6 +482,19 @@ written; `output.working_space` in `result.json` says which happened. The asset 
 by parent object, and the kit parents nothing, so today it names the same things as the object one.
 A fill class or scatter kind is one object, so its houses or trees share one matte.
 : `false` for an inland place, with no sea plane. Default true.
+
+## guides
+
+`{"file": "guides.json", "sha256", "counts", "source"}`: where the site's animals range, walk and
+drink, written by `ecosystem_fauna.write_guides`. Nothing renders them. The USD export writes them
+under `/World/Guides` with purpose `guide`, for whoever animates the animals.
+
+## overrides
+
+The art-direction notes a build applied, in order: `[{"name", "quantity", "mode", "value", "by",
+"why", "file", "file_sha256", "changed"}]`, from `site_overrides.py`, whose docstring is the format
+of the files themselves. It is a record: the changes are already in the job's grids and rows, and
+Blender does not read it. An empty `changed` means nothing in that build used the note.
 
 ## Outputs
 

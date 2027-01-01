@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write a small example job for blender-site-kit: a hill town by the sea.
 
-    python3 make_example_job.py OUT_DIR
+    python3 make_example_job.py OUT_DIR [--near]
     blender -b --factory-startup --python-exit-code 1 -P ../site_scene_blender.py -- OUT_DIR \
         --out OUT_DIR/render --engine CYCLES --samples 16
 
@@ -9,6 +9,10 @@ Plain Python, no dependencies. It shows every part of the job format (SPEC.md) a
 renders in a minute or two on a CPU: a terrain grid, a harbour wall, a ring terrace, a street,
 a few thousand houses, a tower, a square, a well, woods, reed beds, boats and yard clutter
 (the scatter layers, kit v3), and four cameras.
+
+With --near it also builds a town wall with a gate and two towers across the street, asks for them
+and the street to be laid in stone, and adds cameras at eye height. That needs numpy and
+site_masonry.py, in the folder above this one.
 
 MIT License; see LICENSE.
 """
@@ -151,7 +155,27 @@ def scatter(out, houses):
                        "params": p} for k, lay, sh, m1, m2, p in SCATTER_KINDS]}
 
 
-def main(out):
+def town_wall():
+    """The wall, gate, towers and paving of --near, as the keys a spec asks for them with."""
+    n, top, foot = -330.0, height(0, -330) + 6.0, height(0, -330) - 2.0
+    half = lambda a, b: [[x, n + 1.1, x, n - 1.1, top, foot] for x in (a, (a + b) / 2, b)]
+    masonry = {"kind": "rubble", "coping": True, "crenels": {"side": "right"}}
+    base = height(0, -330)
+    return {
+        "walls": [{"rows": half(a, b), "material": "grey_block", "masonry": masonry, "props": {"name": "Town wall %s" % side, "type": "defence"}}
+                  for side, a, b in (("west", -62.0, -6.0), ("east", 6.0, 62.0))],
+        "gates": [{"name": "Street gate", "at": [0.0, n], "axis": [1, 0], "base": base - 0.3, "w": 12.0, "d": 6.0, "h": 8.0,
+                   "opening_w": 4.4, "opening_h": 5.0}],
+        "towers": [{"name": "Gate tower west", "at": [-9.5, n], "base": base - 1.5, "r": 3.8, "h": 11.5, "top": "cone",
+                    "strings": [6.4, 11.2], "loops": [{"az_deg": 180, "z": 4.5}, {"az_deg": 230, "z": 7.5}]},
+                   {"name": "Gate tower east", "at": [10.0, n], "base": base - 1.5, "shape": "square", "w": 7.0, "d": 7.0, "h": 11.0,
+                    "loops": [{"az_deg": 180, "z": 4.5}, {"az_deg": 180, "z": 7.6}]}],
+        "cameras": [{"name": "the_gate", "eye": [3.2, -358.0, height(0, -358) + 2.0], "target": [-1.6, -330.0, base + 3.6], "lens": 24},
+                    {"name": "the_wall", "eye": [19.0, -336.5, height(19, -336) + 1.6], "target": [27.0, -331.0, base + 2.2], "lens": 32},
+                    {"name": "the_paving", "eye": [2.6, -347.0, height(0, -347) + 1.5], "target": [0.0, -341.0, height(0, -341) + 0.3], "lens": 32}]}
+
+
+def main(out, near=False):
     os.makedirs(out, exist_ok=True)
     rnd = random.Random(7)
     hs, zs = array.array("f"), array.array("B")
@@ -171,6 +195,8 @@ def main(out):
     while len(cls) < 3000:
         e, n = rnd.uniform(-650, 650), rnd.uniform(-450, 650)
         z = height(e, n)
+        if near and abs(n + 330) < 16 and abs(e) < 75 or near and abs(e) < 14 and n < -290:
+            continue                                   # room for the wall, and to see it
         if z < 3.0 or math.hypot(e, n - CY) < 70 or abs(e) < 8 or math.hypot(e, n - CY - 80) < 40:
             continue
         a = rnd.uniform(0, math.pi)
@@ -249,12 +275,22 @@ def main(out):
         "render": {"engine": "CYCLES", "samples": 32, "resolution": [1280, 720], "stamp": True,
                    "contact_sheet": True},
     }
+    if near:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import site_masonry
+        w = town_wall()
+        spec["walls"] += w["walls"]
+        spec["cameras"] += w["cameras"]
+        spec["gates"], spec["towers"] = w["gates"], w["towers"]
+        spec["lines"][0]["paving"] = {"kind": "cobble", "kerb_material": "grey_block"}
+        site_masonry.lay(out, spec)
     with open(os.path.join(out, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, ensure_ascii=False)
     print("example job:", out, "(%d houses, %d scatter items)" % (len(cls), spec["scatter"]["count"]))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    args = [a for a in sys.argv[1:] if a != "--near"]
+    if len(args) != 1:
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(args[0], near="--near" in sys.argv)

@@ -336,6 +336,34 @@ def blender_checks(exe, job, out, moving, tmp):
                   "%s at frame %s matches Blender's: %s, %s" % (name, f, u, m))
 
 
+def air_checks(tmp):
+    """Volumes and fires, from files named as baked (their contents are not read here)."""
+    import site_scene_render_selftest as R
+    d = os.path.join(tmp, "air")
+    os.makedirs(os.path.join(d, "volumes"))
+    R.write_job(d, frames=[1, 3])
+    with open(os.path.join(d, "spec.json")) as fh:
+        sp = json.load(fh)
+    sp.update(volumes=[dict(R.PLUME, file="volumes/forge.####.vdb"), dict(R.MIST, file="volumes/mist.vdb", source="declared")],
+              fires=[R.COALS], world={"sky": {}})
+    for n in ("forge.0001", "forge.0002", "forge.0003", "mist"):
+        open(os.path.join(d, "volumes", n + ".vdb"), "wb").close()
+    with open(os.path.join(d, "spec.json"), "w") as fh:
+        json.dump(sp, fh)
+    out = X.export(d, os.path.join(tmp, "air-usd"))
+    compliant(out["stage"], "the air job")
+    st = X.Usd.Stage.Open(out["stage"])
+    paths = st.GetPrimAtPath("/World/Air/forge/density").GetAttribute("filePath")
+    check([paths.Get(f).path for f in (1, 2, 3)] == ["./volumes/forge.%04d.vdb" % f for f in (1, 2, 3)],
+          "a moving volume names a file a frame")
+    check(st.GetPrimAtPath("/World/Air/mist").GetCustomDataByKey("groundup:source") == "declared", "a volume keeps its source")
+    fire = X.UsdLux.SphereLight(st.GetPrimAtPath("/World/Air/coals"))
+    got = [fire.GetIntensityAttr().Get(f) for f in (1, 2, 3)]
+    check(fire.GetColorTemperatureAttr().Get() == 1900 and len(set(got)) == 3 and near([sum(got) / 3], [400000 * 7e-5 / 3.14159], 5),
+          "a fire flickers about its lumens: %s" % got)
+    check(st.GetPrimAtPath("/World/Lights/Sky").GetAttribute("inputs:color").Get()[2] > 1, "a physical sky leaves a blue dome")
+
+
 def main():
     if X.Usd is None:
         print("SKIP: usd-core is not installed")
@@ -361,6 +389,7 @@ def main():
         again = X.export(job, os.path.join(tmp, "again"), ascii_=True)
         with open(alone["stage"]) as a, open(again["stage"]) as b:
             check(a.read() == b.read(), "the same job writes the same stage")
+        air_checks(tmp)
         make_example_job.main(ex)
         ex_out = X.export(ex, os.path.join(tmp, "ex-usd"))
         compliant(ex_out["stage"], "the example job")

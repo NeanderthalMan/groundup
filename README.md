@@ -15,11 +15,17 @@ MIT licence. Python 3.10 or newer.
 | Ground | `site_scene_kit` (`dem_box`, `DemGround`, `glo30_box`: ETOPO 2022 and Copernicus GLO-30 with a sha256 cache) | plain Python |
 | Erosion | `erosion_kit`: stream-power incision and hillslope diffusion with spectral nudging, rock units, strata, scree, coasts, dunes, karst, volcanic stamps; engines `native`, `fastscape`, `landlab` | numpy |
 | Ecosystem | `ecosystem_kit` (insolation, soil depth, water balance, plant communities), `ecosystem_pressure` (woodland cut, coppiced and grazed around a settlement), `ecosystem_fauna`, `ecosystem_shadow`, `beyer2020` (a past-climate reader) | numpy |
-| Site context | `site_context`: the one object a caller hands every layer (latitude, orbit, climate, communities) | plain Python |
+| Site context | `site_context`: the one object a caller hands every layer (latitude, orbit, climate, communities), and the sun's place in the sky on a date at that latitude | plain Python |
 | Plant library | `proclib*.py`, `species/`, `presets/`: Infinigen-based bakes, seasonal variants, states (burnt, coppice, stump, windthrown, ash-dusted, salt-killed), tangled banks, reference-photo sheets | Infinigen to bake; plain Python to plan |
+| Stonework | `site_masonry` (coursed and rubble walls, gatehouses, towers, and cobbled, flagged or earth streets, laid stone by stone near the cameras) | numpy |
+| Street props | `site_scene_kit` (`ScatterOut.prop`: anvil, bellows, trough, barrel, basket, pot, bench, cloth, heaps, cart, fence, woodpile; `ScatterOut.mesh_kind`: a premade mesh, through the licence gate) | plain Python |
+| Hero trees | `proclib_hero`: a tree for beside the camera, with bark furrows in the mesh, photographed CC0 bark and leaves, and light through the leaves. One preset so far, `oak` | Blender and numpy; network once, for the textures |
 | Scene | `site_scene_kit` (the spec side: terrain, fill, scatter, economy, cameras, parameters) and `site_scene_blender` (the Blender side); `interior_scene_kit` / `interior_scene_blender` and `data/interior_viewer.html` for walkable interiors; `site_look` for look plugins | plain Python, then Blender |
 | Assets | `polyhaven`, `ambientcg` (CC0 skies and PBR materials, pinned by sha256), `clips` (licensed Commons video), `meshes` (the licence gate for pinned meshes) | network to fetch |
 | USD export | `site_scene_usd`: a scene job as an OpenUSD stage, with instancers, model variants and provenance | `usd-core` (`pip install "groundup[usd]"`) |
+| Near the camera | `site_ground` (terrain refined to centimetres around the cameras, ground materials, worn paths, rivers), `site_grass` (ground cover by the clump, bent by the wind), `site_volumes` (smoke and haze as OpenVDB) | numpy; Blender's Python or pyopenvdb for volumes |
+| Art direction | `site_overrides`: notes that change a layer's masks and survive a rebuild | plain Python; numpy for grids |
+| Handing over | `site_credits` (every source, licence and credit in a job); [docs/handoff.md](docs/handoff.md) says what a scene contains | plain Python |
 | Render kit | `render_kit/`: the standalone job format (`SPEC.md`) and an example job for `site_scene_blender.py` | Blender |
 
 The modules sit flat in `src/groundup/` and import each other by bare name, because Blender runs
@@ -66,6 +72,22 @@ fixture. `python3 examples/run_all.py` writes them to `examples/out/`. See
 ![The Bay of Cadiz, heights x4](examples/sheets/cadiz_bay.png)
 
 Quick Cycles stills (12 samples) of the three example jobs, rendered with Blender 5.1.
+
+![Eye height in the upland valley](examples/sheets/near_ground.jpg)
+
+![The valley's stream](examples/sheets/near_stream.jpg)
+
+`build_site.py upland_valley --near` at eye height (48 samples, Blender 4.2). The plain trees are
+the scene's stand-ins, drawn when no baked plant library is set.
+
+![A gate, two towers and a cobbled street](examples/sheets/near_gate.jpg)
+![A rubble wall at eye height](examples/sheets/near_wall.jpg)
+
+`render_kit/make_example_job.py OUT_DIR --near`: every stone is modelled (64 samples, Blender 4.2).
+
+![A hero oak](examples/sheets/hero_oak_whole.jpg)
+
+The `oak` hero tree from `proclib_hero`, with photographed bark and leaves.
 
 ## Selftests
 
