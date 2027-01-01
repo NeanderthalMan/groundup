@@ -31,6 +31,9 @@ That builds a hill town of 3,000 houses with woods, reed beds, boats and drying 
 it, and renders four cameras plus a contact sheet into `example/render/`. It takes a minute or
 two on a CPU.
 
+`make_example_job.py example --near` adds a town wall, a gate, two towers and a cobbled street, laid
+in stone, with three cameras at eye height. It needs numpy and the rest of `src/groundup/`.
+
 Keep `-b` (no window), `--factory-startup` (ignores any Blender settings on the machine) and
 `--python-exit-code 1` (a script error becomes a non-zero exit instead of a silent 0).
 
@@ -109,7 +112,7 @@ place to start.
 
 - **v8** is for shots near the ground. It adds `terrain.near` (terrain refined toward the cameras),
   `rivers`, worn tracks, `grass` and `wind`, `volumes` and `fires`, hero trees, street props,
-  premade meshes, a physical sky in `world.sky`,
+  premade meshes, stonework (walls, gates, towers and paving laid stone by stone), a physical sky in `world.sky`,
   `render.exposure`, `guides` and `overrides`. A job that uses none of them builds as it did on v7.
   A v7 job runs on v8 unchanged once its `kit` version is raised. See [SPEC.md](SPEC.md).
 - **v7** adds film output: `render.output` for a multilayer EXR with render passes, Cryptomatte and

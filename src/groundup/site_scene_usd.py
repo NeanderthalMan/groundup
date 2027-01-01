@@ -486,6 +486,7 @@ class Exporter:
         self.scope("/World/Materials")
         self.ground()
         self.walls()
+        self.stonework()
         self.features()
         self.fill()
         sc = S.get("scatter")
@@ -594,6 +595,27 @@ class Exporter:
             self.mesh(top, name + " parapet", sweep(t["parapet"]), [self.mat("white_stone")], p, t)
             self.mesh(top, name + " cap", sweep([r[:4] + [r[4] + 0.35, r[4]] for r in t["parapet"]]),
                       [self.mat("orichalcum")], p, t)
+
+    def stonework(self):
+        """The laid stones, with each one's tone as ``stone_tone`` and in its display colour."""
+        W = self.spec.get("stonework")
+        if not W:
+            return
+        top, V, L = self.scope("/World/Stonework"), self.job.floats(W["verts"]), array.array("i")
+        with open(self.job.file(W["loops"]), "rb") as fh:
+            L.frombytes(fh.read())
+        if sys.byteorder == "big":
+            L.byteswap()
+        S, M, C = (self.job.bytes(W[k]) for k in ("sizes", "slots", "tones"))
+        for p in W["parts"]:
+            (v0, vn), (at, _), (f0, fn) = p["verts"], p["loops"], p["faces"]
+            pts, faces = [(V[k], V[k + 1], V[k + 2]) for k in range(3 * v0, 3 * (v0 + vn), 3)], []
+            for n in S[f0:f0 + fn]:
+                faces.append(tuple(L[at:at + n]))
+                at += n
+            m = self.mesh(top, p["name"], (pts, faces, list(M[f0:f0 + fn])), [self.mat(k) for k in p["materials"]], p["props"], W, smooth=True)
+            UsdGeom.PrimvarsAPI(m).CreatePrimvar("stone_tone", Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.vertex).Set(
+                Vt.FloatArray([c / 128.0 for c in C[v0:v0 + vn]]))
 
     def features(self):
         S, hero = self.spec, self.spec.get("hero") or self.spec.get("temple")

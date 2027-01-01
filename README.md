@@ -17,6 +17,7 @@ MIT licence. Python 3.10 or newer.
 | Ecosystem | `ecosystem_kit` (insolation, soil depth, water balance, plant communities), `ecosystem_pressure` (woodland cut, coppiced and grazed around a settlement), `ecosystem_fauna`, `ecosystem_shadow`, `beyer2020` (a past-climate reader) | numpy |
 | Site context | `site_context`: the one object a caller hands every layer (latitude, orbit, climate, communities), and the sun's place in the sky on a date at that latitude | plain Python |
 | Plant library | `proclib*.py`, `species/`, `presets/`: Infinigen-based bakes, seasonal variants, states (burnt, coppice, stump, windthrown, ash-dusted, salt-killed), tangled banks, reference-photo sheets | Infinigen to bake; plain Python to plan |
+| Stonework | `site_masonry` (coursed and rubble walls, gatehouses, towers, and cobbled, flagged or earth streets, laid stone by stone near the cameras) | numpy |
 | Street props | `site_scene_kit` (`ScatterOut.prop`: anvil, bellows, trough, barrel, basket, pot, bench, cloth, heaps, cart, fence, woodpile; `ScatterOut.mesh_kind`: a premade mesh, through the licence gate) | plain Python |
 | Hero trees | `proclib_hero`: a tree for beside the camera, with bark furrows in the mesh, photographed CC0 bark and leaves, and light through the leaves. One preset so far, `oak` | Blender and numpy; network once, for the textures |
 | Scene | `site_scene_kit` (the spec side: terrain, fill, scatter, economy, cameras, parameters) and `site_scene_blender` (the Blender side); `interior_scene_kit` / `interior_scene_blender` and `data/interior_viewer.html` for walkable interiors; `site_look` for look plugins | plain Python, then Blender |
@@ -73,10 +74,20 @@ fixture. `python3 examples/run_all.py` writes them to `examples/out/`. See
 Quick Cycles stills (12 samples) of the three example jobs, rendered with Blender 5.1.
 
 ![Eye height in the upland valley](examples/sheets/near_ground.jpg)
+
 ![The valley's stream](examples/sheets/near_stream.jpg)
 
 `build_site.py upland_valley --near` at eye height (48 samples, Blender 4.2). The plain trees are
 the scene's stand-ins, drawn when no baked plant library is set.
+
+![A gate, two towers and a cobbled street](examples/sheets/near_gate.jpg)
+![A rubble wall at eye height](examples/sheets/near_wall.jpg)
+
+`render_kit/make_example_job.py OUT_DIR --near`: every stone is modelled (64 samples, Blender 4.2).
+
+![A hero oak](examples/sheets/hero_oak_whole.jpg)
+
+The `oak` hero tree from `proclib_hero`, with photographed bark and leaves.
 
 ## Selftests
 

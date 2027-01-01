@@ -110,6 +110,76 @@ Swept solids. Each is `{"rows": ROWS, "material": ...,
 top and bottom heights. A line with `"props": {"generated": true}` goes in the fill collection,
 and a line with material `water` gets the sea's material.
 
+## masonry, paving, gates, towers
+
+Stonework near the camera, added in kit v8. A wall or a line is a smooth strip; these keys ask for
+stones to be laid on it. `python3 site_masonry.py JOB` lays them and adds `stonework` to the spec,
+and `render_kit/make_example_job.py OUT_DIR --near` makes a job that uses them all. A job that asks
+for stonework and has not been laid exits 2. An unknown key or choice is refused.
+
+Stones are made within 60 m of a perspective camera's path and get finer toward it, to 2 cm cells.
+If they come to more than 2.5 million faces, all of them are made coarser and `coarsened` says by
+how much. `lay(job_dir, spec, reach_m=, finest_m=, ratio=, max_faces=, seed=)` changes those
+numbers. Gates and towers are built at any distance, without stones beyond the reach. Lengths are in
+metres.
+
+**`walls[i].masonry`** (`true` for the defaults). The wall's `rows` are not changed, so leave a gap
+between two walls where a gate stands.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | `"coursed"` | level courses, or `"rubble"`: uneven stones, some in pairs |
+| `course_m` | 0.34 | height of a course |
+| `depth_m` | 0.05 | how far a stone stands out from its joints |
+| `sides` | `["left", "right"]` | which faces to lay, by the rows' left and right |
+| `coping` | true | slabs along the top |
+| `crenels` | null | a parapet: `{"side": "left", "merlon_m": 1.3, "gap_m": 0.8, "height_m": 0.9, "parapet_m": 0.9, "thick_m": 0.5}` |
+
+**`lines[i].paving`** (`true` for the defaults)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | `"cobble"` | or `"flagstone"`, or `"earth"`: trodden ground with two wheel ruts |
+| `size_m` | 0.17, 0.75 | size of a cobble, a flagstone |
+| `kerb` | true | kerbstones along both edges, inside the line's width |
+| `drain` | `"centre"` | a laid channel, the street falling toward it; `"sides"`, or null for none |
+| `material`, `kerb_material` | the line's | materials |
+
+**`gates`** is a list of gatehouses:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name`, `at`, `base` | required | `at` is its centre `[e, n]`; `base` the height of the passage floor |
+| `axis` | `[1, 0]` | direction of its width, along the wall. Its front is to the right of that |
+| `w`, `d`, `h` | 10, 6, 7.5 | width, depth and height to the foot of the parapet |
+| `foot_m` | 1.5 | how far it goes down past `base`, for ground that falls away |
+| `opening_w`, `opening_h` | 3.6, 4.4 | the passage, to the underside of its head |
+| `head`, `rise_m` | `"arch"`, null | an arch and how far it rises (half the opening's width), or `"lintel"` |
+| `leaves`, `open_deg` | true, 78 | two planked leaves, as high as the arch's springing, and how far they stand open |
+| `crenels` | true | a parapet front and back |
+| `kind`, `course_m`, `depth_m` | | as for a wall |
+| `material`, `leaf_material`, `iron_material` | `grey_block`, `timber`, `slag` | materials |
+
+**`towers`** is a list:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name`, `at`, `base` | required | as for a gate; `base` is its foot |
+| `shape` | `"round"` | `r` 4; or `"square"`, `w` 8, `d` 8 and `axis` |
+| `h` | 10 | height to the foot of the parapet or roof |
+| `strings` | one near the top | heights above `base` of the string courses |
+| `loops` | none | arrow loops, `[{"az_deg": 0, "z": 3, "w": 0.14, "h": 1.1}]`: compass bearing, sill height, size |
+| `top`, `roof_h` | `"crenels"` | or `"cone"`, a shingled roof `roof_h` high (a pyramid on a square tower), or `"flat"` |
+| `kind`, `course_m`, `depth_m` | | as for a wall |
+| `material`, `roof_material` | `grey_block`, `shingle` | materials |
+
+`stonework` is what the baker writes: `verts` (float32 x y z), `loops` (int32, counted from a part's
+first vertex), `sizes` (uint8, corners of each face), `slots` (uint8, a face's index in `materials`)
+and `tones` (uint8 per vertex, 128 leaves the material's colour as it is). `parts` is
+`[{"name", "materials", "props", "stones", "verts", "loops", "faces"}]`, the last three each
+`[first, count]`. Stones are open at the back, where they sit in the wall. Each material's colour
+is multiplied by the tone; its `stone` pattern is not used here.
+
 ## terraces
 
 A level band with a riser, for stepped ground.

@@ -2193,6 +2193,91 @@ for w in spec.get("walls", []):
     link(o, c_walls, mat(w.get("material", "kelp")))
     tag(o, w["props"])
 
+# ── stonework: stones laid on the walls, gates, towers and streets (site_masonry.py) ──
+STONEWORK = spec.get("stonework")
+if not STONEWORK and (spec.get("gates") or spec.get("towers") or any(w.get("masonry") for w in spec.get("walls", []))
+                      or any(x.get("paving") for x in spec.get("lines", []))):
+    die(2, "the spec asks for stonework that is not laid yet; run site_masonry.py on the job")
+
+
+def toned(key):
+    """The material ``key``, its colour multiplied by each stone's own tone and broken up by a fine
+    grain. A ``stone`` pattern is left out: here the stones are real."""
+    name = key + " laid"
+    if name in MATS:
+        return MATS[name]
+    if key in PBR:
+        m = mat(key).copy()
+        m.name = name
+    else:
+        m = principled(name, *PALETTE[key], METALLIC.get(key, 0.0))
+    nt = m.node_tree
+    nd, ln, b = nt.nodes, nt.links, nt.nodes["Principled BSDF"]
+    tone, geo = nd.new("ShaderNodeAttribute"), nd.new("ShaderNodeNewGeometry")
+    tone.attribute_name = "tone"
+    grain, span = nd.new("ShaderNodeTexNoise"), nd.new("ShaderNodeMapRange")
+    grain.inputs["Scale"].default_value, grain.inputs["Detail"].default_value = 9.0, 9.0
+    grain.inputs["Roughness"].default_value = 0.7
+    span.inputs["From Min"].default_value, span.inputs["From Max"].default_value = 0.3, 0.7
+    span.inputs["To Min"].default_value, span.inputs["To Max"].default_value = 0.82, 1.12
+    ln.new(geo.outputs["Position"], grain.inputs["Vector"])
+    ln.new(grain.outputs["Fac"], span.inputs["Value"])
+    stain, wash = nd.new("ShaderNodeTexNoise"), nd.new("ShaderNodeMapRange")       # rain and lichen, across many stones
+    stain.inputs["Scale"].default_value, stain.inputs["Detail"].default_value = 0.7, 5.0
+    wash.inputs["From Min"].default_value, wash.inputs["From Max"].default_value = 0.35, 0.65
+    wash.inputs["To Min"].default_value, wash.inputs["To Max"].default_value = 0.78, 1.08
+    ln.new(geo.outputs["Position"], stain.inputs["Vector"])
+    ln.new(stain.outputs["Fac"], wash.inputs["Value"])
+    half, both = nd.new("ShaderNodeMath"), nd.new("ShaderNodeMath")
+    half.operation = both.operation = "MULTIPLY"
+    ln.new(tone.outputs["Fac"], half.inputs[0])
+    ln.new(span.outputs["Result"], half.inputs[1])
+    ln.new(half.outputs["Value"], both.inputs[0])
+    ln.new(wash.outputs["Result"], both.inputs[1])
+    col, mul = b.inputs["Base Color"], nd.new("ShaderNodeVectorMath")
+    mul.operation = "SCALE"
+    if col.is_linked:
+        ln.new(col.links[0].from_socket, mul.inputs[0])
+    else:
+        mul.inputs[0].default_value = tuple(col.default_value)[:3]
+    ln.new(both.outputs["Value"], mul.inputs["Scale"])
+    ln.new(mul.outputs["Vector"], col)
+    if not b.inputs["Normal"].is_linked:
+        bump = nd.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.45, 0.012
+        ln.new(grain.outputs["Fac"], bump.inputs["Height"])
+        ln.new(bump.outputs["Normal"], b.inputs["Normal"])
+    MATS[name] = m
+    return m
+
+
+if STONEWORK:
+    c_stone = collection("Generated stonework (illustrative)", root)
+    _sw = {k: np.fromfile(job_file(STONEWORK[k]), dtype=t) for k, t in
+           (("verts", "<f4"), ("loops", "<i4"), ("sizes", "u1"), ("slots", "u1"), ("tones", "u1"))}
+    for p in STONEWORK["parts"]:
+        (v0, vn), (l0, ln_), (f0, fn) = p["verts"], p["loops"], p["faces"]
+        V, L = _sw["verts"][3 * v0:3 * (v0 + vn)], _sw["loops"][l0:l0 + ln_]
+        S = _sw["sizes"][f0:f0 + fn].astype(np.int32)
+        if len(V) != 3 * vn or S.sum() != len(L) or not len(L) or L.min() < 0 or L.max() >= vn:
+            die(2, "stonework %r: its files do not belong together" % p["name"])
+        me = bpy.data.meshes.new(p["name"])
+        me.vertices.add(vn)
+        me.vertices.foreach_set("co", V)
+        me.loops.add(len(L))
+        me.loops.foreach_set("vertex_index", L)
+        me.polygons.add(fn)
+        me.polygons.foreach_set("loop_start", np.concatenate([[0], np.cumsum(S)[:-1]]).astype(np.int32))
+        me.polygons.foreach_set("loop_total", S)
+        me.update(calc_edges=True)
+        for k in p["materials"]:
+            me.materials.append(toned(k))
+        me.polygons.foreach_set("material_index", _sw["slots"][f0:f0 + fn].astype(np.int32))
+        me.attributes.new("tone", "FLOAT", "POINT").data.foreach_set("value", _sw["tones"][v0:v0 + vn].astype(np.float32) / 128.0)
+        o = bpy.data.objects.new(p["name"], me)
+        c_stone.objects.link(o)
+        tag(o, p["props"])
+
 # Terrace top: a walkable street-and-garden surface.
 terrace_top = principled("terrace_top", "#a59b77", 0.95)
 for t in spec.get("terraces", []):

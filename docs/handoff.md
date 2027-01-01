@@ -58,6 +58,7 @@ the job has something for it.
 |---|---|
 | `/World/Ground` | `Terrain`, the sea, and one mesh per river. `Terrain` carries `displayColor` and `zone`. When the near ground was built it also carries `ground_soil`, `ground_grass`, `ground_scree`, `ground_rock`, `ground_wet`, `ground_silt`, `ground_wear` and `ground_near`, each a share from 0 to 1 at every vertex |
 | `/World/Walls` | walls, terraces and parapets |
+| `/World/Stonework` | the stones laid on walls, gates, towers and streets near the camera, a mesh for each, with `stone_tone` (a share of the material's colour) per vertex |
 | `/World/Features` | lines, footprints, points and the parts of the main building |
 | `/World/Fill` | one mesh per class of ordinary building |
 | `/World/Scatter` | a PointInstancer per layer: trees, reeds, hulls, clutter |

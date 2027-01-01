@@ -2420,12 +2420,16 @@ def wall_tower_problems(spec, proud_m=1.5, select=None):
     buildings, and no footprint test sees that: the spec showed no overlaps (dv-k4n.400).
     Every ``cyl`` point named a tower whose centre is within its radius plus the wall's
     half-thickness of a wall's centre line must have radius at least half-thickness +
-    ``proud_m``."""
+    ``proud_m``. So must every entry of ``towers`` (site_masonry.py), a square one by half its
+    narrower side."""
     bad = []
     walls = wall_centrelines(spec, select)
-    for pt in spec.get("points", []):
+    laid = [{"props": {"name": t["name"]}, "shape": "cyl", "at": t["at"],
+             "dims": [t.get("r", 4.0) if t.get("shape", "round") == "round" else min(t.get("w", 8.0), t.get("d", 8.0)) / 2]}
+            for t in spec.get("towers") or []]
+    for pt in spec.get("points", []) + laid:
         nm = pt["props"].get("name", "")
-        if pt.get("shape") != "cyl" or "tower" not in nm.lower():
+        if pt.get("shape") != "cyl" or ("tower" not in nm.lower() and pt not in laid):
             continue
         r = pt["dims"][0]
         for wname, half, segs in walls:
