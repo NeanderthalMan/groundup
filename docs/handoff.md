@@ -82,10 +82,13 @@ Library plants are referenced from `models/` and have up to three variant sets: 
   `show_m`, `near_m` and `mid_m`.
 - **Gusts.** Grass leans as the mean wind has it and does not move. The wind's settings are in the
   custom data of `/World/GroundCover`.
+- **Hero trees.** The detailed trees drawn near the camera are `.glb` files in the job's
+  `proclib/hero/`, with their textures. The stage has the ordinary tree at every point, and lists the
+  kinds and distances under `heroes` in the layer's custom data.
 - **The physical sky.** The dome is one even colour, the clear sky's average. Replace it with your
   own sky and keep the sun.
 
-For the gusts and the sky, the prim's custom data has a `not_carried` entry that says the same.
+For the gusts, hero trees and sky, the prim's custom data has a `not_carried` entry that says the same.
 
 ## Images and colour
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build one example site through the layers: ground, erosion, ecosystem, scene spec.
 
-    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets] [--near] [--overrides FILE ...]
+    python3 examples/build_site.py SITE [--out DIR] [--render] [--no-sheets] [--near] [--hero LIB] [--overrides FILE ...]
 
 SITE is one of examples/sites.py's SITES (coastal_cove, upland_valley, cadiz_bay). Writes,
 under DIR/SITE (default examples/out/SITE):
@@ -56,7 +56,7 @@ def _sha(path):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def build(name, out_root, render=False, sheets=True, log=print, overrides=(), near=False):
+def build(name, out_root, render=False, sheets=True, log=print, overrides=(), near=False, hero=None):
     site = S.SITES[name]
     ctx, step = site["ctx"], site["step"]
     out = os.path.join(out_root, name)
@@ -209,6 +209,8 @@ def build(name, out_root, render=False, sheets=True, log=print, overrides=(), ne
         n = spec["terrain"]["near"]
         log("[site] %s ground: %d cells, finest %.2f m, eyes %s m up; sha %s" % (
             name, n["counts"]["cells"], gr.p["finest_m"], n["cameras"], n["sha256"]["verts"][:12]))
+    if hero:
+        K.hero_attach(spec["scatter"]["kinds"], sc, hero, {"oak": "oak"})
     K.resolve_sun(spec, ctx)                                 # a dated sun takes the site's latitude and orbit
     with open(os.path.join(sc, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=1, sort_keys=True)
@@ -241,13 +243,14 @@ def main(argv=None):
     ap.add_argument("--no-sheets", action="store_true")
     ap.add_argument("--near", action="store_true",
                     help="add an eye-height camera and refine the ground toward it (site_ground.py)")
+    ap.add_argument("--hero", metavar="LIB", help="draw oaks near the camera from the heroes baked in LIB (proclib_hero.py)")
     ap.add_argument("--overrides", action="append", default=[], metavar="FILE",
                     help="an art-direction file (site_overrides.py); give the site's first, then the shot's")
     a = ap.parse_args(argv)
     if EK.np is None:
         print("numpy is needed for the erosion and ecosystem layers")
         return 2
-    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets, overrides=a.overrides, near=a.near)
+    return build(a.site, a.out, render=a.render, sheets=not a.no_sheets, overrides=a.overrides, near=a.near, hero=a.hero)
 
 
 if __name__ == "__main__":

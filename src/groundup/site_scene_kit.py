@@ -766,6 +766,52 @@ def proclib_attach(kinds, out_dir, library=None, season=None, state=None, bearin
     return done
 
 
+def hero_attach(kinds, out_dir, library, want, near_m=40.0):
+    """Give scatter kinds a hero tree within ``near_m`` of the camera (proclib_hero.py).
+
+    ``want`` is {kind name: hero preset}, naming only what the shot has in frame; ``library`` is
+    the folder the heroes were baked into. Every seed baked of the preset is copied into the job,
+    with its textures, and named on the kind as ``hero``; past ``near_m`` the kind is drawn as it
+    was. Returns how many kinds got one. A preset with no bake is an error, since a shot that asks
+    for a hero and quietly renders a stand-in is worse than one that stops."""
+    done = 0
+    src = os.path.join(library, "hero")
+    for kd in kinds:
+        preset = want.get(kd["name"])
+        if not preset:
+            continue
+        recs = []
+        for f in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+            if f.endswith(".json"):
+                with open(os.path.join(src, f), encoding="utf-8") as fh:
+                    r = json.load(fh)
+                if r.get("preset") == preset:
+                    recs.append(r)
+        if not recs:
+            raise ValueError("no hero %r in %s (python3 proclib_hero.py bake %s)" % (preset, src, preset))
+        dst = os.path.join(out_dir, PROCLIB_DIR, "hero")
+        os.makedirs(os.path.join(dst, "textures"), exist_ok=True)
+        rel = PROCLIB_DIR + "/hero/"
+        hero = {"preset": preset, "near_m": float(near_m), "source": recs[0]["source"].rsplit(", seed", 1)[0],
+                "files": [], "triangles": []}
+        for r in recs:
+            shutil.copyfile(os.path.join(src, r["glb"]), os.path.join(dst, r["glb"]))
+            hero["files"].append({"file": rel + r["glb"], "height_m": r["height_m"], "sha256": r["glb_sha256"]})
+            hero["triangles"].append(r["tris"])
+        for part in ("bark", "leaf"):
+            p = json.loads(json.dumps(recs[0][part]))
+            for m in p["maps"].values():
+                shutil.copyfile(os.path.join(src, m["file"]), os.path.join(out_dir, rel + m["file"]))
+                m["file"] = rel + m["file"]
+            hero[part] = p
+        kd["hero"] = hero
+        done += 1
+    missing = sorted(set(want) - {k["name"] for k in kinds})
+    if missing:
+        raise ValueError("no scatter kind %s to make a hero of" % ", ".join(missing))
+    return done
+
+
 # ── tangled banks ──────────────────────────────────────────────────────────────
 def bank_variants(library, key):
     """A bank's baked variants from a library.json's ``banks`` table (proclib.py

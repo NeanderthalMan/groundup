@@ -204,6 +204,20 @@ render half ignores it and draws the archetype.
 | `stone_stack` | three courses of stacked stone | none | none |
 | `fire_pit` | a ring of hearth stones round a bed of ash | the ash | `ring` 0.3; `seg` 10 |
 
+### hero trees
+
+Added in kit v8. A kind may carry `hero`, written by `site_scene_kit.hero_attach` from trees baked
+with `proclib_hero.py`. Nearer than `near_m` to the camera the hero is drawn. Farther off the kind is
+drawn as it would be without one. Each hero is scaled by the row's height and keeps its own
+proportions.
+
+| `hero` key | Meaning |
+|---|---|
+| `files` | `[{"file", "height_m", "sha256"}]`, one `.glb` a seed, its materials `hero_bark` and `hero_leaf` |
+| `near_m` | the distance, 40 by default |
+| `bark`, `leaf` | each texture's `id`, `licence`, `page`, `credit` and `maps`, `{role: {"file", "sha256"}}` |
+| `preset`, `triangles`, `source` | what was baked, and how many triangles each file has |
+
 ## economy
 
 What a place's trades leave on the ground: worked land, tracks, work yards, people, beasts and

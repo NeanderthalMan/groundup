@@ -792,7 +792,7 @@ class Exporter:
             path = self.child(top, layer)
             UsdGeom.PointInstancer.Define(self.stage, path)
             self.scope(path + "/Prototypes")
-            protos, ids, pos, quats, scales, here, show = [], [], [], [], [], {}, {}
+            protos, ids, pos, quats, scales, here, show, heroes = [], [], [], [], [], {}, {}, {}
             for ki, kd in kinds:
                 mine = self.prototypes(path + "/Prototypes", kd)
                 L = kd.get("library") or {}
@@ -808,11 +808,14 @@ class Exporter:
                     scales.append((w, d, h))
                 protos += mine
                 here[kd["name"]] = len(by_kind[ki])
+                if kd.get("hero"):
+                    heroes[kd["name"]] = {"preset": kd["hero"]["preset"], "near_m": kd["hero"]["near_m"]}
                 if kd.get("show_m"):
                     show[kd["name"]] = kd["show_m"]
             pi = self.instancer(path, protos, ids, pos, quats, scales)
             note(pi.GetPrim(), entry, layer=layer, counts=here, count=len(ids), show_m=show or None,
-                 generated=True)
+                 generated=True, heroes=heroes or None,
+                 not_carried="the hero trees drawn near the camera: see heroes" if heroes else None)
             counts.update(here)
 
     def economy(self):

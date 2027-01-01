@@ -2364,6 +2364,94 @@ def library_group(name, coll):
     return ng
 
 
+def hero_materials(hero):
+    """(bark, leaf) of a hero tree, from its photographed maps. Light passes through the leaves."""
+    def tex(nt, cfg, role, colour):
+        t_ = nt.nodes.new("ShaderNodeTexImage")
+        t_.image = bpy.data.images.load(job_file(cfg["maps"][role]["file"]), check_existing=True)
+        t_.image.colorspace_settings.name = "sRGB" if colour else "Non-Color"
+        return t_.outputs["Color"]
+    out = []
+    for part in ("bark", "leaf"):
+        cfg = hero[part]
+        mt = bpy.data.materials.new("hero %s %s" % (hero["preset"], part))
+        mt.use_nodes = True
+        nt = mt.node_tree
+        b_ = nt.nodes["Principled BSDF"]
+        out.append(mt)
+        if part == "bark":
+            nt.links.new(tex(nt, cfg, "color", True), b_.inputs["Base Color"])
+            nt.links.new(tex(nt, cfg, "roughness", False), b_.inputs["Roughness"])
+            bump = nt.nodes.new("ShaderNodeBump")             # what is finer than the mesh's own furrows
+            bump.inputs["Distance"].default_value, bump.inputs["Strength"].default_value = cfg["depth_m"] * 0.5, 0.6
+            nt.links.new(tex(nt, cfg, "height", False), bump.inputs["Height"])
+            nt.links.new(bump.outputs["Normal"], b_.inputs["Normal"])
+            continue
+        hsv, pos, spot = nt.nodes.new("ShaderNodeHueSaturation"), nt.nodes.new("ShaderNodeNewGeometry"), nt.nodes.new("ShaderNodeMapRange")
+        nt.links.new(pos.outputs["Random Per Island"], spot.inputs["Value"])   # no two leaves quite alike
+        spot.inputs["To Min"].default_value, spot.inputs["To Max"].default_value = 0.65 * cfg["value"], 1.35 * cfg["value"]
+        nt.links.new(spot.outputs["Result"], hsv.inputs["Value"])
+        nt.links.new(tex(nt, cfg, "color", True), hsv.inputs["Color"])
+        nt.links.new(hsv.outputs["Color"], b_.inputs["Base Color"])
+        b_.inputs["Roughness"].default_value = 0.45
+        thru, mx = nt.nodes.new("ShaderNodeBsdfTranslucent"), nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(hsv.outputs["Color"], thru.inputs["Color"])
+        mx.inputs[0].default_value = 0.4
+        nt.links.new(b_.outputs[0], mx.inputs[1])
+        nt.links.new(thru.outputs[0], mx.inputs[2])
+        nt.links.new(mx.outputs[0], nt.nodes["Material Output"].inputs["Surface"])
+    return out
+
+
+def hero_protos(kd, parent):
+    """A kind's hero trees, each divided by its height and no more, so an instance scaled by the
+    height its row asks for keeps the tree's own proportions."""
+    hero = kd["hero"]
+    coll = collection("Hero — %s (%s)" % (hero["preset"], kd["name"]), parent)
+    mats = dict(zip(("hero_bark", "hero_leaf"), hero_materials(hero)))
+    for f in hero["files"]:
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=job_file(f["file"]))
+        new = [o for o in bpy.data.objects if o not in before]
+        meshes = sorted((o for o in new if o.type == "MESH"), key=lambda o: o.name)
+        for o in meshes:
+            o.data.transform(Matrix.Scale(1.0 / f["height_m"], 4) @ o.matrix_world)
+            o.parent, o.matrix_world = None, Matrix()
+            for i, m in enumerate(list(o.data.materials)):
+                o.data.materials[i] = mats[m.name.split(".")[0]]
+        for o in new:
+            if o.type != "MESH":
+                bpy.data.objects.remove(o)
+        o = meshes[0]
+        with bpy.context.temp_override(active_object=o, selected_editable_objects=meshes):
+            bpy.ops.object.join()
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        coll.objects.link(o)
+        o.name = "Hero — " + os.path.splitext(os.path.basename(f["file"]))[0]
+        o.hide_render = o.hide_viewport = True
+    return coll
+
+
+def only_where(ng, near, metres):
+    """Make an instancing group draw just its points nearer than ``metres`` to the camera, or just
+    the rest. Returns the ``Eye`` socket and the cut, for ``set_eye``."""
+    eye = ng.interface.new_socket("Eye", in_out="INPUT", socket_type="NodeSocketVector")
+    nd, ln = ng.nodes, ng.links
+    gi = next(n for n in nd if n.bl_idname == "NodeGroupInput")
+    dist, cut = nd.new("ShaderNodeVectorMath"), nd.new("ShaderNodeMath")
+    dist.operation = "DISTANCE"
+    cut.operation = "LESS_THAN" if near else "GREATER_THAN"
+    cut.inputs[1].default_value = float(metres)
+    ln.new(nd.new("GeometryNodeInputPosition").outputs[0], dist.inputs[0])
+    ln.new(gi.outputs[1], dist.inputs[1])
+    ln.new(dist.outputs["Value"], cut.inputs[0])
+    for iop in [n for n in nd if n.bl_idname == "GeometryNodeInstanceOnPoints"]:
+        ln.new(cut.outputs[0], iop.inputs["Selection"])
+    return eye.identifier, [(cut, float(metres))]
+
+
+HERO_EYES = []
 SC = spec.get("scatter")
 SCATTER_COUNTS = {}
 if SC and SC.get("count"):
@@ -2403,9 +2491,21 @@ if SC and SC.get("count"):
         a.data.foreach_set("vector", np.ascontiguousarray(scl).ravel())
         o = bpy.data.objects.new("Scatter — %s (%d)" % (kd["name"], len(R)), pts)
         c_layer[kd["layer"]].objects.link(o)
-        o.modifiers.new("instance " + kd["name"], "NODES").node_group = \
-            (library_group("scatter — " + kd["name"], lib_coll) if lib_coll is not None
-             else scatter_group("scatter — " + kd["name"], po))
+        md = o.modifiers.new("instance " + kd["name"], "NODES")
+        md.node_group = (library_group("scatter — " + kd["name"], lib_coll) if lib_coll is not None
+                         else scatter_group("scatter — " + kd["name"], po))
+        if kd.get("hero"):
+            HERO_EYES.append((md, *only_where(md.node_group, False, kd["hero"]["near_m"])))
+            hp = pts.copy()
+            hp.name = "hero points — " + kd["name"]
+            hp.attributes["scl"].data.foreach_set("vector", np.repeat(R[:, 5:6], 3, axis=1).ravel())
+            ho = bpy.data.objects.new("Scatter hero — " + kd["name"], hp)
+            c_layer[kd["layer"]].objects.link(ho)
+            hm = ho.modifiers.new("hero " + kd["name"], "NODES")
+            hm.node_group = library_group("hero — " + kd["name"], hero_protos(kd, c_proto))
+            HERO_EYES.append((hm, *only_where(hm.node_group, True, kd["hero"]["near_m"])))
+            tag(ho, {"source": kd["hero"]["source"], "generated": True, "near_m": kd["hero"]["near_m"],
+                     "licence": "; ".join("%s: %s" % (kd["hero"][p]["id"], kd["hero"][p]["licence"]) for p in ("bark", "leaf"))})
         tag(o, {"source": SC.get("source", ""), "generated": True, "count": len(R),
                 "layer": kd["layer"], "kind": kd["name"], "shape": kd["shape"],
                 "band": SC.get("band") or "",
@@ -2741,7 +2841,7 @@ def set_eye(loc, slack=0.0):
     """Point every culled economy kind, and the banks' levels of detail, at the camera about to
     render. A moving camera passes the middle of its path and, as ``slack``, the path's radius:
     every distance grows by it, so nothing appears or changes level in the middle of a shot."""
-    for md, sock, cuts in ECON_EYES + BANK_EYES:
+    for md, sock, cuts in ECON_EYES + BANK_EYES + HERO_EYES:
         for node, metres in cuts:
             node.inputs[1].default_value = metres + slack
         md[sock] = tuple(loc)

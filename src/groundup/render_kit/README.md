@@ -108,7 +108,7 @@ place to start.
 ## Versions
 
 - **v8** is for shots near the ground. It adds `terrain.near` (terrain refined toward the cameras),
-  `rivers`, worn tracks, `grass` and `wind`, `volumes` and `fires`, a physical sky in `world.sky`,
+  `rivers`, worn tracks, `grass` and `wind`, `volumes` and `fires`, hero trees, a physical sky in `world.sky`,
   `render.exposure`, `guides` and `overrides`. A job that uses none of them builds as it did on v7.
   A v7 job runs on v8 unchanged once its `kit` version is raised. See [SPEC.md](SPEC.md).
 - **v7** adds film output: `render.output` for a multilayer EXR with render passes, Cryptomatte and
